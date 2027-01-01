@@ -39,6 +39,9 @@ export function ago(seconds) {
   return `${Math.round(m / 1440)} days ago`;
 }
 
+/// A day someone remembers as a number of days, and after that its date.
+export const since = (seconds) => (Date.now() / 1000 - seconds < 60 * 86400 ? ago(seconds) : `on ${day(seconds)}`);
+
 export const rootOf = (path) => path.slice(0, 2) + '\\';
 export const upOf = (p) => { const u = p.slice(0, p.lastIndexOf('\\')); return u.length < 3 ? `${u}\\` : u; };
 export const leaf = (p) => p.split('\\').at(-1);

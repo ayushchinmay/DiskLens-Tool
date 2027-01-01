@@ -36,7 +36,7 @@ A free, open-source Windows app that answers four questions:
 +----------------------------------------------------------------+
 ```
 
-- **Map:** folders drawn inside folders, next to a sorted list, for one drive or all of them. Every block can be selected, at any depth. Soft colours, one per top folder, and few labels: an earlier version with strong outlines and a text card was too harsh and too wordy. Pointing at a block shows its path, what it is and its app.
+- **Map:** folders drawn inside folders, next to a sorted list, for one drive or all of them. Every block can be selected, at any depth. Soft colours, one per top folder, and few labels: an earlier version with strong outlines and a text card was too harsh and too wordy. Pointing at a block shows its path, what it is and its app. **Age** colours everything by when it was added or last changed, whichever is later: new things glow, old ones fade. A folder takes the age most of its contents have, by size, because nearly every big folder holds at least one file from today.
 - **Files:** the biggest files, space by type, and files that are there more than once.
 - **Apps:** one total per app, split into the app itself, its settings and data, your files and saves, and folders elsewhere on your drives.
 - **What changed:** at the top, the space in use over time with a bar for each hour, day or month. Time before the first scan shows only new files, in another colour. Below on the left, files that appeared in the last day, 3 days, week or month, by the date they were created on the drive. On the right, which folders grew or shrank since an earlier scan, including space only Windows can open.

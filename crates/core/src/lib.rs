@@ -1,6 +1,7 @@
 //! Scanning, saved index and history for DiskLens. Everything here only reads
 //! the drives, except [`recycle`], which moves things to the Recycle Bin.
 
+pub mod age;
 pub mod apps;
 pub mod changes;
 pub mod clean;

@@ -44,7 +44,7 @@ DiskLens Tool answers the questions people really have:
 
 | | |
 |---|---|
-| 🗺️ **Map** | Folders drawn inside folders, as big as the space they use. Blocks or rings. |
+| 🗺️ **Map** | Folders drawn inside folders, as big as the space they use. Blocks or rings. **Age** colours them by how new they are. |
 | 🧩 **Apps** | Every app with all of its folders added up, wherever they are |
 | 📄 **Files** | The biggest files, space by type, and a list you can save |
 | 👯 **Copies** | Finds files you have twice, whatever they are called, and clears the ones you pick |
