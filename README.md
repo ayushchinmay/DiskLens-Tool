@@ -44,7 +44,7 @@ DiskLens Tool answers the questions people really have:
 | 🧩 **Apps** | Every app with all of its folders added up, wherever they are |
 | 📄 **Files** | The biggest files, space by type, possible copies, and a list you can save |
 | 📈 **What changed** | A graph of the last day, week, month or year, and which folders grew |
-| 🧹 **Free up space** | Only things that are safe to clear, with one click to put them back |
+| 🧹 **Free up space** | Shows what is safe to clear, and can put it all back with one click |
 | ⚡ **Quick refresh** | Rereads only what changed since last time |
 | 🚀 **Faster full scans** | Optional. A 612 GB drive took 3.5 seconds instead of 19 on our test PC. |
 | 🔍 **Search** | Folders, and files of 1 MB or more, across all drives. `*` and `?` work too. |
