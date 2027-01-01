@@ -241,12 +241,18 @@ Then all folders are sorted into apps twice, with and without the one that went.
 | Maybe from this app | Folders named after the maker, outside the usual places, or with something of another app in them | No, only listed |
 | Only for an administrator | Windows won't let the user delete it | No, only listed |
 | Your files and saves | Documents, saved games, OneDrive | No, they stay |
+| Registry entries | Its settings, and links that lead nowhere now | Yes, after a backup. Those for everyone on the PC are only listed |
 
 Nothing starts ticked. Each thing is checked again just before it moves: that the app is still gone, that it is the same folder as before, and that no other app was installed into it.
 
 Drivers and parts of Windows have no Uninstall button. Runtimes that other apps may need come with a warning.
 
-Not done yet: what apps leave in the registry. It takes up next to no space, so it is for tidiness only, and needs a backup first.
+**The registry.** What apps leave there takes up next to no space, so this is for tidiness only, and anything unclear isn't even listed. There is no search for the app's name through the whole registry, because that is how other cleaners break things. Only these count:
+
+- *Its settings:* `Software\App` or `Software\Maker\App` with exactly the app's name. Not if an app that is still installed has that name or is the maker, or if anything inside points to another program that still exists.
+- *Links that lead nowhere:* entries in known places that point into the folder the app was in, such as starting with Windows or opening a kind of file.
+
+Before anything goes, it is all copied to one `.reg` file in `%LOCALAPPDATA%\DiskLens\registry`, and that file is read back and compared. If that fails, nothing is removed. Put back never replaces what an app wrote since then. The backup is deleted after everything is back, or after 30 days. Windows can read the file too, with a double click.
 
 ## What changed
 

@@ -495,6 +495,7 @@ mod tests {
                 place: String::new(),
                 in_bin: dir.join("data").to_str().unwrap().into(),
                 copy: false,
+                registry: false,
             })
         });
         let (back, kept) = store.put_back(std::slice::from_ref(&root), true).unwrap();

@@ -4,7 +4,8 @@
 //! emptying the bin. The window names an offer by number, never by path. That
 //! goes for files with a copy and for what an app left behind too.
 //!
-//! It can also start an app's own uninstaller, which Windows has on its list.
+//! It can also start an app's own uninstaller, which Windows has on its list,
+//! and take out what that app left in the registry, with a backup.
 
 mod copies;
 mod facts;
@@ -220,15 +221,21 @@ fn uninstalling(store: Shared, number: u64) -> Result<uninstall::State, String> 
 }
 
 #[tauri::command(async)]
-fn left_behind(store: Shared, number: u64) -> Result<Vec<uninstall::LeftView>, String> {
+fn left_behind(store: Shared, number: u64) -> Result<uninstall::LeftBehind, String> {
     uninstall::left_behind(store.inner(), number)
 }
 
-/// Moves what an app left behind to the Recycle Bin, each named by its place in
-/// the list from [`left_behind`].
+/// Moves what an app left behind to the Recycle Bin, and takes what it noted in
+/// the registry out of there, with a backup. Each is named by its place in the
+/// lists from [`left_behind`].
 #[tauri::command(async)]
-fn clear_left(store: Shared, number: u64, chosen: Vec<usize>) -> Result<(), String> {
-    uninstall::clear(store.inner(), number, &chosen)
+fn clear_left(
+    store: Shared,
+    number: u64,
+    files: Vec<usize>,
+    registry: Vec<usize>,
+) -> Result<(), String> {
+    uninstall::clear(store.inner(), number, &files, &registry)
 }
 
 /// Opens one of Windows' own pages.
@@ -260,34 +267,36 @@ fn save_table(app: tauri::AppHandle, name: String, text: String) -> Result<Strin
 /// Writes a list under a name that is still free.
 fn write_table(folder: &Path, name: &str, text: &str) -> Result<PathBuf, String> {
     use std::io::Write;
+    let path = free_name(folder, &format!("DiskLens Tool {}", plain(name)), "csv");
+    // Never replaces a file that is already there.
+    std::fs::File::create_new(&path)
+        // The mark at the start tells Excel that this is UTF-8.
+        .and_then(|mut f| f.write_all(format!("\u{feff}{text}").as_bytes()))
+        .map(|_| path)
+        .map_err(|e| format!("The list could not be saved: {e}"))
+}
+
+/// A name without anything that a file can't have in its name.
+fn plain(name: &str) -> String {
     let plain = |c: &char| c.is_alphanumeric() || " -_.".contains(*c);
     let name: String = name.chars().filter(plain).take(60).collect();
-    for n in 1..1000 {
-        let more = if n > 1 {
-            format!(" ({n})")
-        } else {
-            String::new()
+    name.trim().into()
+}
+
+/// The first of `name.end`, `name (2).end` and so on that isn't there yet.
+fn free_name(folder: &Path, name: &str, end: &str) -> PathBuf {
+    let name = plain(name);
+    let mut n = 1;
+    loop {
+        let path = match n {
+            1 => folder.join(format!("{name}.{end}")),
+            n => folder.join(format!("{name} ({n}).{end}")),
         };
-        let path = folder.join(format!("DiskLens Tool {}{more}.csv", name.trim()));
-        // Never replaces a file that is already there.
-        let new = std::fs::File::options()
-            .write(true)
-            .create_new(true)
-            .open(&path);
-        match new {
-            Ok(mut f) => {
-                // The mark at the start tells Excel that this is UTF-8.
-                return f
-                    .write_all(b"\xef\xbb\xbf")
-                    .and_then(|_| f.write_all(text.as_bytes()))
-                    .map(|_| path)
-                    .map_err(|e| format!("The list could not be saved: {e}"));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("The list could not be saved: {e}")),
+        if std::fs::symlink_metadata(&path).is_err() {
+            return path;
         }
+        n += 1;
     }
-    Err("There are too many saved lists in Downloads already.".into())
 }
 
 fn start(place: &str) -> Result<(), String> {

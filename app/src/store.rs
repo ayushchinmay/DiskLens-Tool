@@ -9,6 +9,7 @@ use disklens_core::index::{self, ScanInfo};
 use disklens_core::journal::{Journal, Trail};
 use disklens_core::places::{within, Places};
 use disklens_core::recycle;
+use disklens_core::registry;
 use disklens_core::{list_volumes, refresh, scan, volume, win};
 use disklens_core::{Progress, RefreshError, ScanError, Tree, Volume};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -80,13 +81,15 @@ pub struct Cleaning {
     pub moved: u64,
     /// How many suggestions were moved, at least in part.
     pub count: usize,
+    /// How many notes were taken out of the registry.
+    pub entries: usize,
     pub left: Vec<Left>,
 }
 
 /// Something in the Recycle Bin that came from here.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Moved {
-    /// The letter it had, such as `C:\`.
+    /// The letter it had, such as `C:\`. Registry entries are on no drive.
     pub drive: String,
     /// The drive itself, since letters can change. Empty from older versions.
     #[serde(default)]
@@ -97,11 +100,16 @@ pub struct Moved {
     /// Cleared on the Files page, because there is another one like it.
     #[serde(default)]
     pub copy: bool,
+    /// Taken out of the registry. `in_bin` is its backup then.
+    #[serde(default)]
+    pub registry: bool,
 }
 
 impl Moved {
     fn is_on(&self, root: &str, id: &str) -> bool {
-        if self.volume.is_empty() || id.is_empty() {
+        if self.registry {
+            false
+        } else if self.volume.is_empty() || id.is_empty() {
             self.drive == root
         } else {
             self.volume == id
@@ -111,8 +119,8 @@ impl Moved {
     /// Where it is in the bin, and where it was, with the letter of today.
     fn paths(&self, root: &str) -> (String, String) {
         let now = |path: &str| match path.strip_prefix(self.drive.as_str()) {
-            Some(rest) => format!("{root}{rest}"),
-            None => path.to_string(),
+            Some(rest) if !self.registry => format!("{root}{rest}"),
+            _ => path.to_string(),
         };
         (now(&self.in_bin), now(&self.place))
     }
@@ -200,6 +208,9 @@ pub const CHANGED: &str = "The list has changed. Check it and try again.";
 const WAIT: &str = "Wait for the clean-up to finish first.";
 const ANSWERS: &str = "answers.json";
 const MOVED: &str = "moved.json";
+const BACKUPS: &str = "registry";
+/// How long a backup of registry entries is kept. The window says so too.
+const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How far a file table on disk may be behind, in Windows file time: ten
 /// minutes. Windows writes changes out within seconds.
 const BEHIND: i64 = 10 * 60 * 10_000_000;
@@ -286,6 +297,7 @@ impl Store {
         self.load_new();
         let store = self.clone();
         std::thread::spawn(move || {
+            store.tidy_backups();
             store.tidy_moved();
             if let Some(h) = store.history() {
                 let _ = h.thin_notes(now());
@@ -353,11 +365,49 @@ impl Store {
         }
     }
 
+    /// A new file for a backup of registry entries.
+    pub fn backup_file(&self, name: &str) -> Result<PathBuf, String> {
+        let folder = self.data.join(BACKUPS);
+        std::fs::create_dir_all(&folder)
+            .map_err(|e| format!("The backup could not be saved: {e}"))?;
+        Ok(crate::free_name(&folder, name, "reg"))
+    }
+
+    fn tidy_backups(&self) {
+        let all = std::fs::read_dir(self.data.join(BACKUPS));
+        for e in all.into_iter().flatten().flatten() {
+            let age = e.metadata().and_then(|m| m.modified()).map(|t| t.elapsed());
+            let old = matches!(age, Ok(Ok(age)) if age > KEPT);
+            if old && e.path().extension().is_some_and(|x| x == "reg") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
+    /// Notes that registry entries were taken out, with their backup in `file`.
+    pub fn took_out(&self, title: &str, file: &std::path::Path, entries: usize) {
+        let _ = self.keep_moved(|all| {
+            all.push(Moved {
+                drive: String::new(),
+                volume: String::new(),
+                title: title.into(),
+                place: "Registry".into(),
+                in_bin: file.to_string_lossy().into_owned(),
+                copy: false,
+                registry: true,
+            })
+        });
+        self.report(|p| p.entries += entries);
+    }
+
     /// Forgets what is no longer in the Recycle Bin, because it was emptied
     /// some other way. What is on a drive that isn't connected stays.
     fn tidy_moved(&self) {
         let here = list_volumes();
         let gone = |m: &Moved| {
+            if m.registry {
+                return !m.is_there("");
+            }
             let on = here.iter().find(|v| m.is_on(&v.root, &v.id));
             on.is_some_and(|v| !m.is_there(&v.root))
         };
@@ -896,6 +946,7 @@ impl Store {
                         place: path.into(),
                         in_bin,
                         copy,
+                        registry: false,
                     })
                 });
                 true
@@ -985,6 +1036,7 @@ impl Store {
                         place: path.clone(),
                         in_bin,
                         copy: false,
+                        registry: false,
                     };
                     let save = saved.elapsed().as_millis() > 300;
                     let _ = self.change_moved(save, |all| all.push(moved));
@@ -1056,8 +1108,15 @@ impl Store {
         )
     }
 
-    /// Puts everything that was cleared on these drives back where it was, or
-    /// only the copies among it. Returns how many things are back, and what
+    /// The same for registry entries, which can be put back whatever drive the
+    /// window shows.
+    pub fn undoable_registry(&self) -> usize {
+        let all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
+        things(all.iter().filter(|m| m.registry && m.is_there("")))
+    }
+
+    /// Puts everything that was cleared on these drives back where it was, and
+    /// all registry entries, or only the copies among it. Returns how many things are back, and what
     /// stayed in the Recycle Bin.
     pub fn put_back(
         self: &Arc<Self>,
@@ -1076,21 +1135,49 @@ impl Store {
             self.keep_moved(|all| all.retain(|m| !done.contains(&m.in_bin)))
         };
         let all = self.moved.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for root in roots {
+        // No drive, for what was in the registry.
+        let none = String::new();
+        for root in roots.iter().chain((!copies).then_some(&none)) {
             let id = volume::volume(root).map_or(String::new(), |v| v.id);
-            let mine = |m: &&Moved| m.is_on(root, &id) && (m.copy || !copies);
+            let mine = |m: &&Moved| match root.is_empty() {
+                true => m.registry,
+                false => m.is_on(root, &id) && (m.copy || !copies),
+            };
             for m in all.iter().filter(mine) {
                 if self.closing.load(Relaxed) {
                     break;
                 }
-                if !touched.contains(root) {
+                if !m.registry && !touched.contains(root) {
                     touched.push(root.clone());
                 }
                 let (in_bin, place) = m.paths(root);
-                match recycle::put_back(&in_bin, &place) {
-                    Ok(()) => {
+                let result = match m.registry {
+                    true => registry::put_back(in_bin.as_ref()),
+                    false => recycle::put_back(&in_bin, &place).map(|_| 0),
+                };
+                match result {
+                    Ok(newer) => {
                         done.insert(m.in_bin.clone());
                         back.push(m.clone());
+                        if newer > 0 {
+                            let why = format!("{newer} registry entries were there again already, and stayed as they are. The backup has the older ones.");
+                            let line = (m.title.clone(), why.clone(), in_bin.clone());
+                            let (title, path, bytes) = (m.title.clone(), in_bin, 0);
+                            left.insert(
+                                line,
+                                (
+                                    1,
+                                    Left {
+                                        title,
+                                        path,
+                                        why,
+                                        bytes,
+                                    },
+                                ),
+                            );
+                        } else if m.registry {
+                            let _ = std::fs::remove_file(in_bin);
+                        }
                     }
                     Err(why) => {
                         // One line for a cache, however many files it is.
@@ -1339,6 +1426,7 @@ mod tests {
             place: format!("{letter}gone"),
             in_bin: format!("{letter}{rest}"),
             copy: false,
+            registry: false,
         };
         // It was Q: when this was moved. Another drive had our letter then.
         let _ = store.keep_moved(|all| all.extend([item("Q:\\", "mine"), item(&root, "other")]));

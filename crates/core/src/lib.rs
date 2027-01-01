@@ -1,5 +1,6 @@
 //! Scanning, saved index and history for DiskLens. Everything here only reads
 //! the drives, except [`recycle`], which moves things to the Recycle Bin.
+//! [`registry`] can take out what an app noted there, with a backup.
 
 pub mod age;
 pub mod apps;
@@ -16,9 +17,11 @@ pub mod kinds;
 pub mod picker;
 pub mod places;
 pub mod recycle;
+pub mod registry;
 pub mod scan;
 pub mod shortcut;
 pub mod table;
+pub mod traces;
 pub mod tree;
 pub mod uninstall;
 pub mod volume;

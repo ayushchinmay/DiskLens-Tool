@@ -222,21 +222,22 @@ function action(on, more) {
 // ---- the Recycle Bin ----
 
 const undo = () => bins().filter((b) => b.undo);
+// Registry entries are on no drive, so they show whichever drives are chosen.
+const undoCount = () => undo().reduce((n, b) => n + b.undo, 0) + (data?.registry || 0);
 
 function bin() {
   const thrown = bins();
-  if (!thrown.length) return null;
+  const ourCount = undoCount();
+  if (!thrown.length && !ourCount) return null;
   const items = thrown.reduce((n, b) => n + b.items, 0);
-  const ours = undo();
-  const ourCount = ours.reduce((n, b) => n + b.undo, 0);
   return el('section', { className: 'panel', ariaLabel: 'Recycle Bin' }, el('div', { className: 'rows' }, el('div', { className: 'group k2' }, el('div', { className: 'head' },
     el('span', { className: 'chip' }, icon('bin')),
-    el('span', { className: 'label' }, el('b', {}, 'Recycle Bin'), el('small', {}, `${plural(items, 'deleted thing')}. They take up space until the bin is emptied.`)),
-    el('span', { className: 'size' }, size(total(thrown))),
-    el('button', { className: 'pill', onclick: () => windows('bin') }, 'Look inside'),
-    key(el('button', { className: 'pill', disabled: !!working, onclick: askEmpty }, 'Empty'), 'empty')),
-  ours.length && !result?.count ? el('div', { className: 'inner' }, el('div', { className: 'item' },
-    el('span', { className: 'label' }, el('b', {}, `${plural(ourCount, 'thing')} cleared here`), el('small', {}, `Something not right? This puts ${ourCount > 1 ? 'them back where they were' : 'it back where it was'}.`)),
+    el('span', { className: 'label' }, el('b', {}, 'Recycle Bin'), el('small', {}, items ? `${plural(items, 'deleted thing')}. They take up space until the bin is emptied.` : 'Empty.')),
+    ...(items ? [el('span', { className: 'size' }, size(total(thrown))),
+      el('button', { className: 'pill', onclick: () => windows('bin') }, 'Look inside'),
+      key(el('button', { className: 'pill', disabled: !!working, onclick: askEmpty }, 'Empty'), 'empty')] : [])),
+  ourCount && !result?.count ? el('div', { className: 'inner' }, el('div', { className: 'item' },
+    el('span', { className: 'label' }, el('b', {}, undo().length ? `${plural(ourCount, 'thing')} cleared here` : 'Registry entries cleared here'), el('small', {}, `Something not right? This puts ${ourCount > 1 || !undo().length ? 'them back where they were' : 'it back where it was'}.`)),
     key(el('button', { className: 'pill', disabled: !!working || loading, onclick: putBack }, returning ? 'Putting back' : 'Put back'), 'put back'))) : null)));
 }
 
@@ -305,7 +306,7 @@ function outcome() {
     el('b', {}, title), text ? el('p', {}, text) : null,
     r.left?.length ? el('details', { open: r.left.length < 4 }, el('summary', {}, `${plural(r.left.length, 'thing')} stayed where ${r.left.length > 1 ? 'they were' : 'it was'}`),
       ...r.left.slice(0, 30).map((l) => el('p', { title: l.path }, el('b', {}, l.title), `${l.bytes ? `, ${size(l.bytes)}.` : ''} ${l.why}`))) : null,
-    r.count && undo().length ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', disabled: returning, onclick: putBack }, returning ? 'Putting it back' : 'Put it all back'), 'back')) : null,
+    r.count && undoCount() ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', disabled: returning, onclick: putBack }, returning ? 'Putting it back' : 'Put it all back'), 'back')) : null,
     key(el('button', { className: 'icon', title: 'Dismiss', ariaLabel: 'Dismiss', onclick: () => { result = null; draw(); } }, '×'), 'dismiss'));
 }
 
@@ -323,7 +324,7 @@ async function putBack() {
 }
 
 async function askEmpty() {
-  const thrown = bins();
+  const thrown = bins().filter((b) => b.items);
   const keep = new Set(thrown.map((b) => b.root));
   const rows = thrown.map((b) => {
     const box = el('input', { type: 'checkbox', checked: true });

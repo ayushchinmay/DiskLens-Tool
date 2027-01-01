@@ -146,7 +146,7 @@ fn plain_name(name: &str) -> String {
 }
 
 /// `Docker Inc.` is just `docker`.
-fn maker_key(maker: &str) -> String {
+pub(crate) fn maker_key(maker: &str) -> String {
     const WORDS: &[&str] = &[
         "inc",
         "llc",

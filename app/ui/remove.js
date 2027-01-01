@@ -24,8 +24,15 @@ const SORTS = [
   { key: 'admin', name: 'Only for an administrator', k: 0, say: 'Delete these in File Explorer. Windows asks for permission first.' },
   { key: 'yours', name: 'Your files and saves', k: 4, say: 'These stay where they are.' },
 ];
+// What is in the registry. It has no size worth telling.
+const TRACES = {
+  settings: { name: 'Its settings', say: 'May hold a licence key or progress in a game. Keep them if you might install it again.' },
+  links: { name: 'Links that lead nowhere', say: 'They pointed to the app, such as to start it with Windows or to open a kind of file.' },
+  everyone: { name: 'For everyone on this PC', say: 'Only an administrator can remove these, so they stay.' },
+};
 const can = (l) => l.sort === 'program' || l.sort === 'data';
 const total = (list) => list.reduce((n, i) => n + i.bytes, 0);
+const entries = (n) => (n === 1 ? '1 registry entry' : plural(n, 'registry entrie'));
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 const bar = () => el('div', { className: 'bar' }, el('i'));
 const DONE = { text: 'Done', say: '', look: 'main', first: true };
@@ -55,10 +62,10 @@ async function steps({ token, way, name }) {
   const chosen = await askLeft(name, await looking);
   if (!chosen) return;
 
-  await call('clear_left', { number, chosen });
+  await call('clear_left', { number, ...chosen });
   const now = el('p', { className: 'path' });
   const moving = untilMoved(now);
-  await during('Moving to the Recycle Bin', [bar(), now], [{ text: 'Stop', run: () => call('stop_cleaning') }], moving);
+  await during('Clearing up', [bar(), now], [{ text: 'Stop', run: () => call('stop_cleaning') }], moving);
   await told(await moving);
 }
 
@@ -114,37 +121,57 @@ async function untilGone(number, stop) {
 // ---- what it left ----
 
 /// Returns which ones should go, by number, or nothing.
-async function askLeft(name, left) {
-  if (!left.some((l) => l.sort !== 'yours')) {
-    await ask(`${name} is uninstalled`, [el('p', {}, 'It left nothing behind to clear.'), ...part(SORTS.at(-1), left)], [DONE]);
+async function askLeft(name, { files, registry }) {
+  if (!files.some((l) => l.sort !== 'yours') && !registry.some((t) => t.what !== 'everyone')) {
+    await ask(`${name} is uninstalled`, [el('p', {}, 'It left nothing behind to clear.'), ...part(SORTS.at(-1), files)], [DONE]);
     return null;
   }
   const on = new Set();
   const main = () => {
     const b = $('ask').querySelector('.main');
+    const some = files.filter((l) => on.has(l));
+    const notes = registry.filter((t) => on.has(t)).reduce((n, t) => n + t.count, 0);
     b.disabled = !on.size;
-    b.textContent = on.size ? `Move ${size(total([...on]))} to the Recycle Bin` : 'Tick what should go';
+    b.textContent = !on.size ? 'Tick what should go' : !notes ? `Move ${size(total(some))} to the Recycle Bin`
+      : some.length ? `Clear ${size(total(some))} and ${entries(notes)}` : `Clear ${entries(notes)}`;
   };
   const asked = ask(`${name} is uninstalled`, [
-    el('p', {}, 'This is still on your drives.'),
-    el('div', { className: 'left' }, ...SORTS.flatMap((s) => part(s, left.filter((l) => l.sort === s.key), on, main))),
+    el('p', {}, 'This is still on your PC.'),
+    el('div', { className: 'left' }, ...SORTS.flatMap((s) => part(s, files.filter((l) => l.sort === s.key), on, main)), ...traces(registry, on, main)),
   ], [{ text: 'Leave everything', say: '', first: true }, { text: '', say: 'yes', look: 'main' }]);
   $('ask').className = 'wide';
   main();
-  return await asked && on.size ? [...on].map((l) => left.indexOf(l)) : null;
+  if (!await asked || !on.size) return null;
+  const chosen = (list) => [...list.keys()].filter((n) => on.has(list[n]));
+  return { files: chosen(files), registry: chosen(registry) };
+}
+
+function tick(l, on, changed) {
+  const box = el('input', { type: 'checkbox' });
+  box.onchange = () => { box.checked ? on.add(l) : on.delete(l); changed(); };
+  return box;
+}
+
+function traces(list, on, changed) {
+  if (!list.length) return [];
+  return [
+    el('div', { className: 'role k5' }, el('i'), el('b', {}, 'Registry entries'), el('small', {}, 'Notes that Windows keeps about apps. They take up no space, so leaving them does no harm. A backup is made first and kept for 30 days.')),
+    el('div', { className: 'lines' }, ...list.map((t) => {
+      const { name, say } = TRACES[t.what];
+      const more = t.count - Math.min(3, t.some.length);
+      return el('div', { className: 'line' }, el(t.what === 'everyone' ? 'div' : 'label', { title: t.some.join('\n') }, t.what === 'everyone' ? null : tick(t, on, changed),
+        el('span', {}, el('b', {}, name), el('small', {}, say), ...t.some.slice(0, 3).map((p) => el('small', { className: 'path' }, p)), more ? el('small', { className: 'path' }, `and ${more} more`) : null),
+        el('span', { className: 'size' }, t.count > 1 ? String(t.count) : '')));
+    })),
+  ];
 }
 
 function part(s, list, on, changed) {
   if (!list.length) return [];
-  const tick = (l) => {
-    const box = el('input', { type: 'checkbox' });
-    box.onchange = () => { box.checked ? on.add(l) : on.delete(l); changed(); };
-    return box;
-  };
   return [
     el('div', { className: `role k${s.k}` }, el('i'), el('b', {}, s.name), el('span', { className: 'size' }, size(total(list))), el('small', {}, s.say)),
     el('div', { className: 'lines' }, ...list.map((l) => el('div', { className: 'line' },
-      el(can(l) ? 'label' : 'div', { title: l.why }, can(l) ? tick(l) : null, el('span', {}, el('b', {}, leaf(l.path)), el('small', {}, l.path)), el('span', { className: 'size' }, size(l.bytes))),
+      el(can(l) ? 'label' : 'div', { title: l.why }, can(l) ? tick(l, on, changed) : null, el('span', {}, el('b', {}, leaf(l.path)), el('small', {}, l.path)), el('span', { className: 'size' }, size(l.bytes))),
       key(el('button', { className: 'icon', title: 'Show in File Explorer', ariaLabel: `Show ${leaf(l.path)} in File Explorer`, onclick: () => app.reveal(l) }, icon('open')), `left ${l.path}`)))),
   ];
 }
@@ -160,10 +187,13 @@ async function untilMoved(now) {
 }
 
 async function told(c) {
-  const said = await ask(c.count ? `Moved ${size(c.moved)} to the Recycle Bin` : 'Nothing was moved', [
-    c.count ? el('p', {}, 'Something not right? Free up space can put it back until the Recycle Bin is emptied.') : null,
+  const title = c.count ? `Moved ${size(c.moved)} to the Recycle Bin` : c.entries ? `Cleared ${entries(c.entries)}` : 'Nothing was cleared';
+  const undo = [c.count ? 'until the Recycle Bin is emptied' : '', c.entries ? `${c.count ? 'and the registry entries ' : ''}for 30 days` : ''].filter(Boolean).join(', ');
+  const said = await ask(title, [
+    c.count && c.entries ? el('p', {}, `Also cleared ${entries(c.entries)}, after making a backup.`) : null,
+    undo ? el('p', {}, `Something not right? Free up space can put it back ${undo}.`) : null,
     c.left.length ? el('p', {}, `${plural(c.left.length, 'thing')} stayed:`) : null,
     c.left.length ? el('div', { className: 'lines tall' }, ...c.left.map((l) => el('div', { className: 'line' }, el('span', {}, el('b', {}, l.path ? leaf(l.path) : l.title), el('small', {}, l.why))))) : null,
-  ], [c.count ? { text: 'Open Free up space', say: 'space', look: 'left' } : null, DONE].filter(Boolean));
+  ], [undo ? { text: 'Open Free up space', say: 'space', look: 'left' } : null, DONE].filter(Boolean));
   if (said) app.openSpace('');
 }

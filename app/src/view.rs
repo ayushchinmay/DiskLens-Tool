@@ -553,6 +553,8 @@ pub struct SpaceView {
     list: u64,
     offers: Vec<OfferView>,
     bins: Vec<BinView>,
+    /// The same as `undo` for registry entries, which are on no drive.
+    registry: usize,
     things: Vec<ThingView>,
 }
 
@@ -587,7 +589,7 @@ pub struct BinView {
     root: String,
     bytes: u64,
     items: u64,
-    /// How many of them were cleared here and can be put back.
+    /// How many things cleared here can be put back.
     undo: usize,
 }
 
@@ -636,12 +638,14 @@ pub fn space(store: &Store) -> SpaceView {
     let places = Places::of_this_pc();
     let (mut things, mut bins) = (Vec::new(), Vec::new());
     for (v, d) in store.connected() {
-        if let Some((bytes, items)) = recycle::bin(&v.root).filter(|b| b.1 > 0) {
+        let (bytes, items) = recycle::bin(&v.root).unwrap_or_default();
+        let undo = store.undoable(&v.root, &v.id, false);
+        if items > 0 {
             bins.push(BinView {
                 root: v.root.clone(),
                 bytes,
                 items,
-                undo: store.undoable(&v.root, &v.id, false),
+                undo,
             });
         }
         if let Some(s) = d.scanned {
@@ -679,6 +683,7 @@ pub fn space(store: &Store) -> SpaceView {
         list,
         offers,
         bins,
+        registry: store.undoable_registry(),
         things,
     }
 }

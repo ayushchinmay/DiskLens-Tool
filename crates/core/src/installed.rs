@@ -1,13 +1,12 @@
 //! What is installed, according to Windows, the Microsoft Store, Steam and
 //! Epic. Everything here only reads.
 
+use crate::registry::{until_nul, Hive, Key};
 use crate::win::wide;
 use std::collections::BTreeMap;
 use std::path::Path;
 use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
-use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Programs,
     FOLDERID_PublicDesktop, FOLDERID_SavedGames, SHGetKnownFolderPath, SHLoadIndirectString,
@@ -38,12 +37,8 @@ pub enum Source {
 pub enum Listed {
     #[default]
     Nowhere,
-    /// Windows' own list: for everyone or for this user, and its name there.
-    Windows {
-        everyone: bool,
-        old: bool,
-        name: String,
-    },
+    /// Windows' own list, and its name there.
+    Windows { hive: Hive, name: String },
     /// A package family.
     Store(String),
     /// A file that Steam or Epic keeps about a game.
@@ -58,7 +53,7 @@ impl Listed {
             Listed::Windows { .. } => self
                 .key()
                 .is_some_and(|k| !k.text("DisplayName").is_empty()),
-            Listed::Store(family) => Key::open(HKEY_CURRENT_USER, PACKAGES, 0).is_some_and(|l| {
+            Listed::Store(family) => Key::open(Hive::User, PACKAGES).is_some_and(|l| {
                 l.children()
                     .iter()
                     .any(|f| family_of(f) == Some(family.clone()))
@@ -68,16 +63,10 @@ impl Listed {
     }
 
     fn key(&self) -> Option<Key> {
-        let Listed::Windows {
-            everyone,
-            old,
-            name,
-        } = self
-        else {
+        let Listed::Windows { hive, name } = self else {
             return None;
         };
-        let (hive, view) = shelf(*everyone, *old);
-        Key::open(hive, &format!("{PROGRAMS}\\{name}"), view)
+        Key::open(*hive, &format!("{PROGRAMS}\\{name}"))
     }
 }
 
@@ -86,11 +75,7 @@ impl std::fmt::Display for Listed {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
             Listed::Nowhere => Ok(()),
-            Listed::Windows {
-                everyone,
-                old,
-                name,
-            } => write!(f, "windows {everyone} {old} {name}"),
+            Listed::Windows { hive, name } => write!(f, "windows {hive:?} {name}"),
             Listed::Store(family) => write!(f, "store {family}"),
             Listed::Note(file) => write!(f, "note {file}"),
         }
@@ -134,31 +119,15 @@ pub fn installed(program_data: &str) -> Vec<Installed> {
 
 const PROGRAMS: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 
-/// Where Windows keeps its list: for everyone or for this user, and apart for
-/// old 32-bit programs.
-fn shelf(everyone: bool, old: bool) -> (HKEY, u32) {
-    match (everyone, old) {
-        (true, false) => (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
-        (true, true) => (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
-        (false, _) => (HKEY_CURRENT_USER, 0),
-    }
-}
-
 fn programs() -> Vec<Installed> {
     let mut out = Vec::new();
-    for (everyone, old) in [(true, false), (true, true), (false, false)] {
-        let (hive, view) = shelf(everyone, old);
-        let Some(list) = Key::open(hive, PROGRAMS, view) else {
+    for hive in [Hive::All, Hive::Old, Hive::User] {
+        let Some(list) = Key::open(hive, PROGRAMS) else {
             continue;
         };
         out.extend(list.children().into_iter().filter_map(|name| {
-            let k = Key::open(list.0, &name, view)?;
-            let listed = Listed::Windows {
-                everyone,
-                old,
-                name,
-            };
-            program(&k, listed)
+            let k = list.child(&name)?;
+            program(&k, Listed::Windows { hive, name })
         }));
     }
     out
@@ -210,7 +179,7 @@ pub fn again(a: &Installed) -> Option<Installed> {
 }
 
 /// Pulls the program's path out of `"C:\x y\a.exe" /flag` or `C:\x y\a.exe,0`.
-fn program_in(text: &str) -> String {
+pub(crate) fn program_in(text: &str) -> String {
     let t = text.trim().replace('/', "\\");
     let path = match t.strip_prefix('"') {
         Some(rest) => rest.split('"').next().unwrap_or("").to_string(),
@@ -248,12 +217,12 @@ fn family_of(full: &str) -> Option<String> {
 }
 
 fn store_apps() -> Vec<Installed> {
-    let Some(list) = Key::open(HKEY_CURRENT_USER, PACKAGES, 0) else {
+    let Some(list) = Key::open(Hive::User, PACKAGES) else {
         return Vec::new();
     };
     let mut by_family: BTreeMap<String, Installed> = BTreeMap::new();
     for full in list.children() {
-        let Some(k) = Key::open(list.0, &full, 0) else {
+        let Some(k) = list.child(&full) else {
             continue;
         };
         let Some(family) = family_of(&full) else {
@@ -326,7 +295,7 @@ fn look_up(reference: &str) -> Option<String> {
 // ---- games ----
 
 fn steam_games() -> Vec<Installed> {
-    let Some(k) = Key::open(HKEY_CURRENT_USER, "Software\\Valve\\Steam", 0) else {
+    let Some(k) = Key::open(Hive::User, "Software\\Valve\\Steam") else {
         return Vec::new();
     };
     let steam = k.text("SteamPath").replace('/', "\\");
@@ -443,90 +412,9 @@ pub fn known_folder(id: &GUID) -> String {
     }
 }
 
-fn until_nul(text: &[u16]) -> String {
-    let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
-    String::from_utf16_lossy(&text[..end])
-}
-
 /// A number from the user's own settings in the registry.
 pub(crate) fn user_number(path: &str, name: &str) -> Option<u32> {
-    Key::open(HKEY_CURRENT_USER, path, 0)?.number(name)
-}
-
-struct Key(HKEY);
-
-impl Key {
-    fn open(parent: HKEY, path: &str, view: u32) -> Option<Key> {
-        let mut path = wide(path);
-        path.push(0);
-        let mut key: HKEY = std::ptr::null_mut();
-        let r = unsafe { RegOpenKeyExW(parent, path.as_ptr(), 0, KEY_READ | view, &mut key) };
-        (r == ERROR_SUCCESS).then_some(Key(key))
-    }
-
-    fn children(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        loop {
-            // 255 is the longest name Windows allows here.
-            let mut name = [0u16; 256];
-            let mut len = name.len() as u32;
-            let r = unsafe {
-                RegEnumKeyExW(
-                    self.0,
-                    out.len() as u32,
-                    name.as_mut_ptr(),
-                    &mut len,
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            if r != ERROR_SUCCESS {
-                return out;
-            }
-            out.push(String::from_utf16_lossy(&name[..len as usize]));
-        }
-    }
-
-    fn get(&self, name: &str, kinds: u32) -> Option<Vec<u16>> {
-        let mut name = wide(name);
-        name.push(0);
-        let mut bytes = 0u32;
-        let mut ask = |out: *mut u16, bytes: &mut u32| unsafe {
-            RegGetValueW(
-                self.0,
-                std::ptr::null(),
-                name.as_mut_ptr(),
-                kinds,
-                std::ptr::null_mut(),
-                out as _,
-                bytes,
-            )
-        };
-        if ask(std::ptr::null_mut(), &mut bytes) != ERROR_SUCCESS || bytes == 0 {
-            return None;
-        }
-        let mut out = vec![0u16; (bytes as usize).div_ceil(2) + 1];
-        bytes = out.len() as u32 * 2;
-        (ask(out.as_mut_ptr(), &mut bytes) == ERROR_SUCCESS).then_some(out)
-    }
-
-    fn text(&self, name: &str) -> String {
-        self.get(name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ)
-            .map_or(String::new(), |t| until_nul(&t).trim().to_string())
-    }
-
-    fn number(&self, name: &str) -> Option<u32> {
-        let v = self.get(name, RRF_RT_REG_DWORD)?;
-        Some(v[0] as u32 | (v[1] as u32) << 16)
-    }
-}
-
-impl Drop for Key {
-    fn drop(&mut self) {
-        unsafe { RegCloseKey(self.0) };
-    }
+    Key::open(Hive::User, path)?.number(name)
 }
 
 #[cfg(test)]

@@ -125,9 +125,9 @@ To remove the app, delete the file and the folder `%LOCALAPPDATA%\DiskLens`.
 
 **Uninstall an app and what it leaves behind**
 1. Open **Apps**, pick the app and press **Uninstall**. Its own uninstaller starts, or Steam or Windows' list of apps opens.
-2. When the app is gone, DiskLens Tool lists what is still there: program files, settings and data, and your own saves.
-3. Tick what should go and move it to the Recycle Bin. Settings can hold sign-ins or things you made in the app, so keep those if you might install it again.
-4. Changed your mind? **Put back** on the Free up space page returns the files, until the bin is emptied. The app itself needs a new install.
+2. When the app is gone, DiskLens Tool lists what is still there: program files, settings and data, registry entries, and your own saves.
+3. Tick what should go. Files move to the Recycle Bin, and registry entries are backed up before they are removed. Settings can hold sign-ins, a licence key or things you made in the app, so keep those if you might install it again.
+4. Changed your mind? **Put back** on the Free up space page returns the files until the bin is emptied, and the registry entries for 30 days. The app itself needs a new install.
 
 **See where the space went**
 1. Open **What changed** and choose 24 hours, 7 days, 30 days or 12 months.
@@ -157,7 +157,8 @@ That question shaped the whole app.
 - **Everything goes to the Recycle Bin first.** **Put back** returns it to where it was, also days later, until the bin is emptied.
 - **Each item is checked again** just before it moves. If it changed or is in use, it stays, and the app says why. Of a graphics cache, only the files a game or the driver has open stay.
 - **Copies are told by what is in them,** not by name. One of each always stays, and both are checked again just before the other one moves. Files that are only online are never downloaded.
-- **Uninstalling is left to each app's own uninstaller.** What may belong to another app is only listed, and your documents and saves stay. The registry isn't touched.
+- **Uninstalling is left to each app's own uninstaller.** What may belong to another app is only listed, and your documents and saves stay.
+- **The registry is only touched for an app you uninstalled,** never "cleaned". Just entries that are certainly from that app are offered, and a backup is made and checked before any of them goes.
 - **Code projects are kept apart,** under *For developers*. Clearing those means a new install or build, so they are never called safe.
 
 ## Troubleshooting
@@ -183,7 +184,7 @@ They are still in the Recycle Bin, so that you can change your mind. Empty the b
 <details>
 <summary><b>An app acts strangely after I cleared something</b></summary>
 
-Open **Free up space** and press **Put back**, next to the Recycle Bin. This works until the bin is emptied.
+Open **Free up space** and press **Put back**, next to the Recycle Bin. This works until the bin is emptied. Registry entries can be put back for 30 days.
 </details>
 
 <details>
@@ -239,7 +240,7 @@ The C++ build tools are missing. Install them with *Desktop development with C++
 <details>
 <summary><b>I want to start fresh</b></summary>
 
-Close the app and delete `%LOCALAPPDATA%\DiskLens`. It holds the saved scans, the history for the graph, your settings, and the list of what can be put back. If you cleared something lately and still want it back, press **Put back** first.
+Close the app and delete `%LOCALAPPDATA%\DiskLens`. It holds the saved scans, the history for the graph, your settings, backups of registry entries, and the list of what can be put back. If you cleared something lately and still want it back, press **Put back** first.
 </details>
 
 Still stuck? [Open an issue](https://github.com/ayushchinmay/DiskLens-Tool/issues) and say what you did, what you expected and what happened. Leave out folder names you would rather keep private.
