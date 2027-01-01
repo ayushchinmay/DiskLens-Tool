@@ -50,6 +50,7 @@ impl World {
                     .unwrap()
                     .map(|e| e.unwrap().file_name().into_string().unwrap())
                     .collect(),
+                project: false,
             })
             .collect();
         let check = Check::default();
@@ -442,6 +443,55 @@ fn files_in_use_and_moved_folders_are_left_alone() {
 }
 
 #[test]
+fn what_an_app_or_project_may_need_is_marked() {
+    let w = World::new("needed");
+    let (film, model) = (noise(1, 1_200_000), noise(2, 1_300_000));
+    for f in [
+        "Videos\\a.mp4",
+        "code\\game\\intro.mp4",
+        "code\\game\\art\\old\\intro.mp4",
+        "code\\notes\\b.mp4",
+        // Home and Downloads hold much else, whatever lies next to it.
+        "home\\c.mp4",
+        "home\\Downloads\\d.mp4",
+    ] {
+        w.write(f, &film);
+    }
+    w.write("Videos\\x.safetensors", &model);
+    w.write("home\\Downloads\\y.GGUF", &model);
+    for sign in [
+        "code\\game\\.git",
+        "code\\notes\\.vscode",
+        "home\\.git",
+        "home\\Downloads\\venv",
+    ] {
+        fs::create_dir_all(w.0.join(sign)).unwrap();
+    }
+    let only = w.0.to_str().unwrap();
+    let root = format!("{}\\", &only[..2]);
+    let tree = scan(only, &ScanOptions::default(), &Progress::default()).unwrap();
+    let tree = tree.hang_below(&root, only);
+    let places = Places {
+        home: w.at("home"),
+        ..Default::default()
+    };
+    let check = Check::default();
+    find(&folders(&tree, &root, 0, &places, &[]), 1, &check);
+    let found = check.found.into_inner().unwrap();
+    let files = || found.iter().flat_map(|t| &t.files);
+    assert_eq!(files().count(), 8);
+    let mut needed: Vec<_> = files().filter(|f| f.needed).map(|f| &f.path).collect();
+    needed.sort();
+    let want = [
+        "Videos\\x.safetensors",
+        "code\\game\\art\\old\\intro.mp4",
+        "code\\game\\intro.mp4",
+        "home\\Downloads\\y.GGUF",
+    ];
+    assert_eq!(needed, want.map(|f| w.at(f)).iter().collect::<Vec<_>>());
+}
+
+#[test]
 fn a_stopped_check_finds_nothing_more() {
     let w = World::new("stop");
     w.write("x\\a", &noise(1, LONG));
@@ -452,6 +502,7 @@ fn a_stopped_check_finds_nothing_more() {
         path: w.at("x"),
         disk: 0,
         names: vec!["a".into(), "b".into()],
+        project: false,
     };
     find(&[x], 1, &check);
     assert!(check.found.into_inner().unwrap().is_empty());

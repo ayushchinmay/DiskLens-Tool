@@ -10,10 +10,10 @@
 //! sure that both are still what was compared.
 
 use crate::clean::{join, lookup, path_now, straight};
-use crate::kinds::ending;
+use crate::kinds::{ending, kind, MODELS};
 use crate::places::Places;
 use crate::recycle::{Kept, Recycler};
-use crate::tree::{DirId, Tree, LINK};
+use crate::tree::{Dir, DirId, Tree, LINK};
 use crate::win::{self, Looked, OpenError};
 use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -43,6 +43,8 @@ pub struct Folder {
     /// Folders on the same physical disk are read one after another.
     pub disk: u32,
     pub names: Vec<String>,
+    /// Part of someone's project, which may not work without its files.
+    pub project: bool,
 }
 
 /// Folders of these names belong to Windows, to apps or to tools, wherever
@@ -76,6 +78,20 @@ const MIXED: &[&str] = &[
     "videos",
 ];
 
+/// A folder that holds one of these is a project, with all that is below it.
+/// Not what editors leave behind, as they do that in any folder. And not the
+/// [`MIXED`] ones, a home folder or a whole drive, which hold much else.
+const PROJECT: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    ".venv",
+    "__pycache__",
+    "node_modules",
+    "python_embeded", // spelled like this by ComfyUI
+    "venv",
+];
+
 /// Where the user's own big files are on a scanned drive. Leaves out Windows,
 /// the Recycle Bin, and everything that belongs to an app, which needs its own
 /// copy. `root` is the drive's letter now, and `programs` are folders that
@@ -96,13 +112,21 @@ pub fn folders(
     let apps: HashSet<DirId> = known.filter_map(|p| lookup(tree, root, p)).collect();
     let home = lookup(tree, root, &places.home);
     let library = |name: &str| LIBRARIES.contains(&ending(name).as_str());
+    let low = |d: &Dir| tree.name_text(d.name).to_lowercase();
+    let signs = tree.dirs.iter();
+    let signs = signs.filter(|d| PROJECT.contains(&low(d).as_str()));
+    let marked: HashSet<DirId> = signs.map(|d| d.parent).collect();
 
     let mut out = Vec::new();
     let mut skip: Vec<bool> = Vec::with_capacity(tree.dirs.len());
+    let mut project: Vec<bool> = Vec::with_capacity(tree.dirs.len());
     // A parent always comes before its children.
     for (id, d) in (0 as DirId..).zip(&tree.dirs) {
         let above = skip.get(d.parent as usize).copied().unwrap_or(false);
-        let name = tree.name_text(d.name).to_lowercase();
+        let name = low(d);
+        let mixed = id == 0 || Some(id) == home || MIXED.contains(&name.as_str());
+        let inside = project.get(d.parent as usize).copied().unwrap_or(false);
+        project.push(inside || (!mixed && marked.contains(&id)));
         let mut theirs = above
             || d.flags & LINK != 0
             || name.starts_with(['.', '$'])
@@ -115,11 +139,15 @@ pub fn folders(
                 .collect();
             let all = names.len();
             names.retain(|n| !library(n));
-            let mixed = id == 0 || Some(id) == home || MIXED.contains(&name.as_str());
             theirs = names.len() < all && !mixed;
             if !theirs && !names.is_empty() {
                 let path = path_now(tree, id, root);
-                out.push(Folder { path, disk, names });
+                out.push(Folder {
+                    path,
+                    disk,
+                    names,
+                    project: project[id as usize],
+                });
             }
         }
         skip.push(theirs);
@@ -166,6 +194,9 @@ pub struct Twin {
     pub modified: i64,
     /// When it appeared in this place.
     pub created: i64,
+    /// An app or a project may count on finding it in this place. A guess, from
+    /// what it is and where it is.
+    pub needed: bool,
     /// Turned out to hold something else by now, so it is no longer one of them.
     pub differs: bool,
     stamp: Stamp,
@@ -212,6 +243,7 @@ struct Maybe {
     bytes: u64,
     created: i64,
     length: u64,
+    needed: bool,
     /// Once its ends have been read.
     ends: Mutex<Option<(Stamp, Hash)>>,
 }
@@ -272,6 +304,7 @@ pub fn find(folders: &[Folder], least: u64, check: &Check) {
                 bytes: m.bytes,
                 modified: stamp.modified,
                 created: m.created,
+                needed: m.needed,
                 differs: false,
                 stamp,
             });
@@ -408,6 +441,7 @@ fn list(f: &Folder, least: u64) -> Vec<Maybe> {
                 bytes: exact.flatten().unwrap_or(e.allocated),
                 created: e.created,
                 length: e.length,
+                needed: f.project || kind(&ending(&name)) == MODELS,
                 ends: Mutex::default(),
             });
         }

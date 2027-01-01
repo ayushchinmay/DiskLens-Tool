@@ -100,6 +100,14 @@ What is never in the list:
 | A folder holding a `.dll` or the like, and what is below it | It is a program that Windows doesn't know about. Not for the drive itself, Downloads, Desktop, Documents and the like, where a loose one proves nothing. |
 | Files under 1 MB | The scan doesn't keep their names. |
 
+Being the same does not mean that nothing needs it. Two installs of an app each load their own copy of a model. So the page says "may need this one" for:
+
+- what lies in the folder of an app DiskLens knows,
+- AI models, by the end of their name, since an app nearly always loads them from a fixed place,
+- everything in a project: a folder that holds `.git`, `venv`, `node_modules` or the like. Downloads, Documents, the home folder and a whole drive never count as one.
+
+It is a guess, so it only warns. Where it goes for a whole set it is said once, and otherwise next to the files it is about, which shows which ones are safer to clear. The question before moving says it again. Photos, films and documents outside a project get no warning, or nobody would read it.
+
 Just before a file moves:
 
 - Another one from its set, which was not ticked, is opened so that nobody can change, move or delete it. If none can be confirmed, nothing in the set moves. So one always stays, whatever the window asks for.

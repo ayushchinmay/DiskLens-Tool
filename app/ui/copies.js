@@ -22,6 +22,8 @@ let result = null;         // how the last one went
 const picked = new Map();  // what the user ticked: 'set file' to both
 
 const id = (t, f) => `${t.id} ${f.id}`;
+// Clearing one of these could stop something from working.
+const needed = (f) => !!f.app || f.needed;
 const total = (list) => list.reduce((n, p) => n + p.file.bytes, 0);
 
 export function begin(given, lent) {
@@ -95,22 +97,26 @@ export function draw(box, tabs) {
 
 function set(t) {
   const going = t.files.filter((f) => picked.has(id(t, f))).length;
+  // Said once if it goes for all of them, or else next to the ones it is about.
+  const all = t.files.every(needed) && t.files.some((f) => !f.app);
   return el('section', { className: 'twin' },
     el('div', { className: 'role' }, el('b', {}, t.name), el('span', { className: 'size', title: 'What you get back if only one stays' }, size(t.extra)),
-      el('small', {}, `${t.files.length} times, ${size(t.length)} each`)),
-    ...t.files.map((f) => one(t, f, going)));
+      el('small', {}, `${t.files.length} times, ${size(t.length)} each`),
+      all ? el('small', { className: 'care' }, icon('warn'), 'Apps or projects may need each one where it is.') : null),
+    ...t.files.map((f) => one(t, f, going, all)));
 }
 
-function one(t, f, going) {
+function one(t, f, going, all) {
   const k = id(t, f);
   const on = picked.has(k);
   const last = !on && going === t.files.length - 1;
   const box = key(el('input', { type: 'checkbox', checked: on, disabled: last || data.running || !!working, ariaLabel: `Clear ${f.path}` }), `copy ${k}`);
   box.onchange = () => { box.checked ? picked.set(k, { set: t, file: f }) : picked.delete(k); page.redraw(); };
   const name = leaf(f.path);
-  const about = [name === t.name ? '' : `Called "${name}"`, f.app ? `${f.app.name} may use this one` : '', f.created > 0 ? `Here since ${day(f.created)}` : ''].filter(Boolean).join('. ');
+  const about = [name === t.name ? '' : `Called "${name}"`, f.created > 0 ? `Here since ${day(f.created)}` : ''].filter(Boolean).join('. ');
+  const who = f.app ? f.app.name : f.needed && !all ? 'An app or project' : '';
   return el('div', { className: 'item', title: last ? 'One always has to stay' : f.path },
-    el('label', {}, box, el('span', { className: 'label' }, el('b', {}, upOf(f.path)), el('small', {}, about))),
+    el('label', {}, box, el('span', { className: 'label' }, el('b', {}, upOf(f.path)), el('small', {}, about), who ? el('small', { className: 'care' }, icon('warn'), `${who} may need this one.`) : null)),
     going ? el('span', { className: `fate${on ? '' : ' stays'}` }, on ? 'Goes' : 'Stays') : null,
     el('button', { className: 'icon reveal', title: 'Show in File Explorer', ariaLabel: `Show ${f.path} in File Explorer`, onclick: () => app.reveal(f) }, icon('open')));
 }
@@ -162,8 +168,10 @@ async function askClear() {
       ...go.map((p) => el('small', {}, `Goes: ${p.file.path}`)), el('small', {}, `Stays: ${stay[0].path}${stay.length > 1 ? ` and ${stay.length - 1} more` : ''}`)),
     el('span', { className: 'size' }, size(total(go))));
   });
+  const needy = list.filter((p) => needed(p.file)).length;
   const yes = await ask(`Move ${plural(list.length, 'file')} to the Recycle Bin?`, [
     el('div', { className: 'lines tall' }, ...lines),
+    needy ? el('p', { className: 'after note' }, icon('warn'), el('span', {}, `${needy === 1 ? 'An app or project may need' : 'Apps or projects may need'} ${list.length === 1 ? 'this file' : needy === list.length ? 'these files' : `${needy === 1 ? 'one' : needy} of these files`}. If something stops working, use Put back.`)) : null,
     el('p', { className: 'after' }, 'Nothing is deleted for good yet. This page can put it all back until the Recycle Bin is emptied.'),
   ], [{ text: 'Cancel', say: '', first: true }, { text: 'Move to Recycle Bin', say: 'yes', look: 'main' }]);
   if (!yes) return;

@@ -113,7 +113,7 @@ To remove the app, delete the file and the folder `%LOCALAPPDATA%\DiskLens`.
 
 **Clear files you have twice**
 1. Open **Files**, choose **Copies** and press **Find copies**. It compares what is in the files, so it can take a while. You can keep using your PC.
-2. Tick the ones you don't need. One of each always stays.
+2. Tick the ones you don't need. One of each always stays. The app warns you where another app or a project may need a copy.
 3. Press **Move to the Recycle Bin** and confirm. **Put back** undoes it.
 
 **See where the space went**

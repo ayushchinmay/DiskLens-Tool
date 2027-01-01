@@ -373,6 +373,8 @@ dialog .after { margin: 14px 0 0; }
 .twin .item:hover { background: var(--hover); }
 .twin .item b { font-weight: 500; font-size: 13px; }
 .twin .item small { font-size: 12px; }
+.twin .care { display: flex; align-items: center; gap: 5px; color: var(--ink); }
+.twin .care svg { flex: none; width: 13px; height: 13px; color: var(--care); }
 .fate { flex: none; font-size: 12px; color: var(--ink-2); }
 .fate.stays { color: var(--good); font-weight: 600; }
 .undo { margin: 2px 8px 10px; }

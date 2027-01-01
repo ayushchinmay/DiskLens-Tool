@@ -7,7 +7,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("Videos", "mp4 mkv mov avi webm m4v wmv mpg mpeg m2ts mts flv 3gp r3d braw mxf"),
     ("Pictures", "jpg jpeg png heic heif webp bmp gif tif tiff psd psb svg avif jxl raf orf rw2 cr2 cr3 nef arw dng exr hdr kra xcf"),
     ("Games", "pak ucas utoc vpk bundle assets resource ress forge rpf big wad bsa ba2 pck unity3d upk uasset rpkg archive bnk pkg psarc"),
-    ("AI models", "safetensors gguf ckpt pt pth onnx ggml tflite"),
+    (MODELS, "safetensors gguf ckpt pt pth onnx ggml tflite"),
     ("Archives and installers", "zip rar 7z gz tar xz bz2 zst cab iso msi msix appx msixbundle apk jar whl nupkg vsix dmg deb rpm"),
     ("Programs", "exe dll sys pyd so lib a pdb node ocx dylib rlib rmeta obj o winmd mui"),
     ("Virtual disks", "vhdx vhd avhdx vmdk vdi qcow2 img vmem"),
@@ -15,6 +15,7 @@ pub const KINDS: &[(&str, &str)] = &[
     ("Documents", "pdf doc docx xls xlsx ppt pptx epub mobi azw3 txt md csv odt rtf one"),
     ("Logs and databases", "log db sqlite sqlite3 mdf ldf etl evtx json jsonl parquet ldb db-wal dmp mdb edb"),
 ];
+pub const MODELS: &str = "AI models";
 pub const OTHER: &str = "Everything else";
 
 /// A file's ending in lower case, or nothing if it has no usable one.

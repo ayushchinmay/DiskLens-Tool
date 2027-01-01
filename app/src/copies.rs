@@ -131,6 +131,8 @@ pub struct CopyView {
     created: i64,
     modified: i64,
     app: Option<Who>,
+    /// An app or a project may count on finding it there.
+    needed: bool,
 }
 
 /// The sets with a file on `root`, or on any drive if that is empty, and with
@@ -194,6 +196,7 @@ pub fn view(store: &Store, root: &str, text: &str, most: usize) -> CopiesView {
                         created: unix(f.created),
                         modified: unix(f.modified),
                         app: who(&f.path),
+                        needed: f.needed,
                     }
                 })
                 .collect(),
@@ -343,6 +346,7 @@ mod tests {
             path: dir.join("x").to_str().unwrap().into(),
             disk: 0,
             names: names.iter().map(|n| n.to_string()).collect(),
+            project: false,
         };
         let mut last = store.copies.lock();
         last.number += 1;
