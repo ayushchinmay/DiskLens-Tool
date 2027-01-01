@@ -188,7 +188,8 @@ pub struct CopiesView {
     count: usize,
     /// What all but one of each set use.
     extra: u64,
-    /// How many copies cleared here can be put back.
+    /// How many copies cleared here can be put back, on every drive: with one
+    /// picked, a copy on another can be cleared too.
     undo: usize,
 }
 
@@ -300,10 +301,7 @@ pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> C
         })
         .collect();
     let drives = disklens_core::list_volumes().into_iter();
-    let undo = drives
-        .filter(|v| root.is_empty() || v.root == root)
-        .map(|v| store.undoable(&v.root, true))
-        .sum();
+    let undo = drives.map(|v| store.undoable(&v.root, true)).sum();
     CopiesView {
         number,
         scope,
@@ -506,6 +504,8 @@ mod tests {
         // One alone is no copy any more.
         let seen = view(&store, "", "", "", 10);
         assert_eq!((seen.count, seen.undo), (0, 2));
+        // Also with another drive picked.
+        assert_eq!(view(&store, "?:\\", "", "", 10).undo, 2);
 
         // Something from the other page stays in the bin, and so does its note.
         store.keep_moved(|all| {

@@ -233,7 +233,7 @@ async function putBack() {
   if (working) return;
   app.say('');
   try {
-    const [back, left] = await call('put_back', { roots: root ? [root] : drives.map((d) => d.root), copies: true });
+    const [back, left] = await call('put_back', { roots: drives.map((d) => d.root), copies: true });
     result = { back, left };
   } catch (e) { app.say(String(e)); }
   await app.recount();

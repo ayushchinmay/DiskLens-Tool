@@ -90,7 +90,7 @@ A check goes from cheap to thorough, and each step only looks at what the last o
 
 With a type picked on the left, or one ending such as `.mp4`, only those files are compared, so it takes less time. A copy that was given the ending of another type is only found by a check of everything.
 
-With a drive picked at the top, a file is only read if it is on that drive, or could be a copy of one that is. So copies on the other drives are still found, but not files that are twice on another drive only.
+With a drive picked at the top, a file is only read if it is on that drive, or could be a copy of one that is. So copies on the other drives are still found, but not files that are twice on another drive only. Put back on this page always covers every drive, since a copy on any of them can be cleared from there.
 
 Each drive and type keeps its own result until the app closes, and a wider check also answers for the narrower ones without reading again. One check runs at a time: starting another stops it.
 
