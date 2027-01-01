@@ -17,6 +17,9 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const SLOWER: &str =
+    "The fast scan wasn't possible this time, so this took longer. Your numbers are complete.";
+
 #[derive(Clone)]
 pub struct Scanned {
     pub info: ScanInfo,
@@ -47,7 +50,8 @@ pub struct Drive {
     /// What changed since then. With it, a refresh can replace a full scan.
     pub trail: Option<Arc<Trail>>,
     pub work: Work,
-    /// Something the user should know about the last attempt.
+    /// Something the user should know about the last attempt. Anything after
+    /// a line break is a reason for those who want one.
     pub problem: Option<String>,
 }
 
@@ -407,7 +411,7 @@ impl Store {
         // read again the normal way, which takes a moment.
         let trail = Journal::open(&v.root).and_then(|log| Trail::since(&log, moment - BEHIND).ok());
         let Some(trail) = trail else {
-            return self.slowly(v, progress, "no list of recent changes");
+            return self.slowly(v, progress, "Windows has no list of recent changes.");
         };
         // The counts so far stand for the whole drive.
         let rest = Progress::default();
@@ -417,13 +421,15 @@ impl Store {
         }
     }
 
-    /// Falls back to the normal scan.
+    /// Falls back to the normal scan, and says so once that is done.
     fn slowly(&self, v: &Volume, progress: &Arc<Progress>, why: &str) -> Option<String> {
         for n in [&progress.bytes, &progress.files, &progress.dirs] {
             n.store(0, Relaxed);
         }
-        let note = format!("The fast scan didn't work, so this was a normal one. {why}");
-        self.scan_one(v, progress, How::Full).or(Some(note))
+        let problem = self.scan_one(v, progress, How::Full);
+        // Nothing is complete if the user stopped it.
+        let stopped = progress.cancel.load(Relaxed);
+        problem.or((!stopped).then(|| format!("{SLOWER}\n{why}")))
     }
 
     /// Scans a drive, or only what changed on it. Returns anything worth telling.
@@ -904,4 +910,35 @@ pub fn now() -> i64 {
 
 fn bin_folder(root: &str) -> String {
     format!("{root}$Recycle.Bin")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder in place of a drive. Windows knows no drive there, so a scan
+    /// that gets to the end says that the drive is gone.
+    #[test]
+    fn a_stopped_scan_is_never_called_complete() {
+        let dir = std::env::temp_dir().join(format!("disklens-slower-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("drive")).unwrap();
+        let store = Store::new(dir.join("data"));
+        let v = Volume {
+            root: format!("{}\\", dir.join("drive").display()),
+            id: "test".into(),
+            label: String::new(),
+            file_system: "NTFS".into(),
+            total: 0,
+            free: 0,
+            disk: None,
+            spinning: false,
+        };
+        let progress = Arc::new(Progress::default());
+        let done = store.slowly(&v, &progress, "why");
+        progress.cancel.store(true, Relaxed);
+        let stopped = store.slowly(&v, &progress, "why");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(done, Some(ScanError::DriveGone.to_string()));
+        assert_eq!(stopped, None);
+    }
 }
