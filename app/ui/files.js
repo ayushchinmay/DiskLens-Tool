@@ -21,14 +21,14 @@ const open = new Set();    // types showing their endings
 
 export function begin(given) {
   app = given;
-  copies.begin(given, { redraw: () => draw(), shown: () => !$('files').hidden && tab === 'copies' });
+  copies.begin(given, { named, allTypes: () => choose(only), redraw: () => draw(), shown: () => !$('files').hidden && tab === 'copies' });
 }
 export function stale() { old = true; }
 export function show(where, now) {
   const moved = where !== root;
   root = where;
   drives = now;
-  if (moved || old) { if (moved) only = ''; load(); } else { draw(); if (tab === 'copies') copies.show(root, drives, text); }
+  if (moved || old) { if (moved) only = ''; load(); } else { draw(); if (tab === 'copies') copies.show(root, drives, text, only); }
 }
 export function look(want) {
   if (want.trim() === text) return;
@@ -45,7 +45,7 @@ async function load() {
     if (mine !== asked) return;
     data = got;
     draw(true);
-    if (tab === 'copies') copies.show(root, drives, text);
+    if (tab === 'copies') copies.show(root, drives, text, only);
   } catch (e) { app.say(String(e)); }
 }
 
@@ -69,9 +69,10 @@ function blank(where, title, words) {
 
 function choose(what) {
   only = only === what ? '' : what;
-  tab = 'big';
   load();
 }
+// What the user picked, in the middle of a sentence.
+const named = (what) => (what === '.' ? 'files without an ending' : what.startsWith('.') ? `${what} files` : what === 'Everything else' ? 'other files' : what.toLowerCase().replace(/^ai /, 'AI '));
 
 // ---- types ----
 
@@ -120,7 +121,7 @@ function drawTop() {
   const box = $('top');
   if (!data || drives.every((d) => !d.scannedAt)) return blank(box, '', '');
   const tabs = el('div', { className: 'kinds', role: 'group' }, ...[['big', 'Biggest files'], ['copies', 'Copies']].map(([id, name]) => {
-    const b = key(el('button', { onclick: () => { if (tab === id) return; tab = id; draw(true); if (id === 'copies') copies.show(root, drives, text); } }, name), `tab ${id}`);
+    const b = key(el('button', { onclick: () => { if (tab === id) return; tab = id; draw(true); if (id === 'copies') copies.show(root, drives, text, only); } }, name), `tab ${id}`);
     b.setAttribute('aria-pressed', String(tab === id));
     return b;
   }));
@@ -129,7 +130,7 @@ function drawTop() {
   const most = Math.max(1, ...data.rows.map((r) => r.bytes));
   box.replaceChildren(
     el('header', {},
-      el('strong', {}, size(data.bytes)), el('span', {}, `in ${plural(data.count, 'file')}${only ? `, ${only === '.' ? 'without an ending' : only.startsWith('.') ? only : only.toLowerCase().replace(/^ai /, 'AI ')} only` : ''}`),
+      el('strong', {}, size(data.bytes)), el('span', {}, `in ${plural(data.count, 'file')}${only ? `, ${named(only)} only` : ''}`),
       el('div', { className: 'row-of' }, tabs, only ? key(el('button', { className: 'pill', onclick: () => choose(only) }, 'Show all types'), 'all types') : null,
         data.rows.length ? key(el('button', { className: 'icon', title: 'Save this list as a spreadsheet', ariaLabel: 'Save this list as a spreadsheet', onclick: save }, icon('down')), 'save') : null)),
     el('div', { className: 'scroll' },

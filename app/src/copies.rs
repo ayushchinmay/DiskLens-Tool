@@ -6,8 +6,8 @@ use crate::store::{Left, Moved, Store};
 use crate::view::unix;
 use disklens_core::apps::Role;
 use disklens_core::clean::split;
-use disklens_core::copies::{self, Check, Twins};
-use disklens_core::kinds::Pattern;
+use disklens_core::copies::{self, Check, Folder, Twins};
+use disklens_core::kinds::{ending, is_picked, kind, Pattern};
 use disklens_core::places::within;
 use disklens_core::recycle::Recycler;
 use disklens_core::scan::BIG_FILE;
@@ -16,56 +16,99 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
-/// The last check, which stays until the next one or until the app closes.
+/// The last check of each type, which stay until the app closes.
 #[derive(Default)]
-pub struct Kept(Mutex<Last>);
+pub struct Kept(Mutex<Vec<Last>>);
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Last {
-    /// Zero before the first. The window has to name it to clear anything.
+    /// Counts up from one. The window has to name it to clear anything.
     number: u64,
+    /// The type or ending it looked at, or nothing for every file.
+    only: String,
     running: bool,
     check: Arc<Check>,
 }
 
 impl Kept {
-    fn lock(&self) -> MutexGuard<'_, Last> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Last>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The check to show for a type. First one the user has just started for it,
+    /// then the latest that went to the end, then the latest.
+    fn about(&self, only: &str) -> Option<Last> {
+        let end = only.strip_prefix('.');
+        let all = self.lock();
+        let fits = all.iter().filter(|l| {
+            l.only.is_empty() || l.only == only || end.is_some_and(|e| kind(e) == l.only)
+        });
+        fits.max_by_key(|l| {
+            let stopped = l.check.stop.load(Relaxed);
+            let started = l.running && !stopped && l.only == only;
+            (started, !l.running && !stopped, !stopped, l.number)
+        })
+        .cloned()
+    }
+
+    fn numbered(&self, number: u64) -> Option<Last> {
+        self.lock().iter().find(|l| l.number == number).cloned()
     }
 }
 
-/// Compares the files on every scanned drive, in the background.
-pub fn find(store: &Arc<Store>) -> Result<(), String> {
+/// Compares the files on every scanned drive, in the background. With `only`,
+/// just those of one type, or with one ending such as `.mp4`.
+pub fn find(store: &Arc<Store>, only: &str) -> Result<(), String> {
+    if store.progress().running {
+        return Err("Wait for the clean-up to finish first.".into());
+    }
     let check = Arc::new(Check::default());
-    {
-        let mut last = store.copies.lock();
-        if last.running {
+    let number = {
+        let mut all = store.copies.lock();
+        let going = |l: &Last| l.running && !l.check.stop.load(Relaxed);
+        if all.iter().any(|l| going(l) && l.only == only) {
             return Err("Already looking.".into());
         }
-        if store.progress().running {
-            return Err("Wait for the clean-up to finish first.".into());
+        // One at a time, and this is the one the user wants now.
+        for l in all.iter().filter(|l| l.running) {
+            l.check.stop.store(true, Relaxed);
         }
-        *last = Last {
-            number: last.number + 1,
+        let number = all.iter().map(|l| l.number).max().unwrap_or(0) + 1;
+        all.retain(|l| l.running || l.only != only);
+        all.push(Last {
+            number,
+            only: only.into(),
             running: true,
             check: check.clone(),
-        };
-    }
-    let store = store.clone();
+        });
+        number
+    };
+    let (store, only) = (store.clone(), only.to_string());
     std::thread::spawn(move || {
-        let run = std::panic::AssertUnwindSafe(|| look(&store, &check));
+        let before = |l: &Last| l.running && l.number < number;
+        while store.copies.lock().iter().any(before) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let run = std::panic::AssertUnwindSafe(|| look(&store, &only, &check));
         if std::panic::catch_unwind(run).is_err() {
             // Part of a check proves nothing about what it did not finish, but
             // what it did find was compared in full.
             check.unread.fetch_add(1, Relaxed);
         }
-        store.copies.lock().running = false;
+        let mut all = store.copies.lock();
+        for l in all.iter_mut().filter(|l| l.number == number) {
+            l.running = false;
+        }
     });
     Ok(())
 }
 
-fn look(store: &Store, check: &Check) {
+fn look(store: &Store, only: &str, check: &Check) {
+    if check.stop.load(Relaxed) {
+        return;
+    }
     let facts = facts(store);
     let spots = facts.apps.iter().flat_map(|a| &a.spots);
     let programs: Vec<&str> = spots
@@ -86,17 +129,32 @@ fn look(store: &Store, check: &Check) {
             ));
         }
     }
+    pick(&mut all, only);
     copies::find(&all, BIG_FILE, check);
 }
 
-pub fn stop(store: &Store) {
-    store.copies.lock().check.stop.store(true, Relaxed);
+/// Leaves out every file that is not of this type, before any is opened.
+fn pick(all: &mut Vec<Folder>, only: &str) {
+    for f in all.iter_mut() {
+        f.names.retain(|n| is_picked(&ending(n), only));
+    }
+    all.retain(|f| !f.names.is_empty());
+}
+
+pub fn stop(store: &Store, number: u64) {
+    if let Some(l) = store.copies.numbered(number) {
+        l.check.stop.store(true, Relaxed);
+    }
 }
 
 #[derive(Serialize)]
 pub struct CopiesView {
     /// Which check this is, or zero if there was none yet.
     number: u64,
+    /// What it looked at, which can be more than is shown.
+    only: String,
+    /// What another check is looking at now, if there is one.
+    busy: Option<String>,
     running: bool,
     /// The user stopped it, so there may be more.
     stopped: bool,
@@ -135,14 +193,29 @@ pub struct CopyView {
     needed: bool,
 }
 
-/// The sets with a file on `root`, or on any drive if that is empty, and with
-/// a name that fits `text`. Lists `most` of them and counts the rest.
-pub fn view(store: &Store, root: &str, text: &str, most: usize) -> CopiesView {
+/// The sets with a file on `root`, or on any drive if that is empty, of the
+/// type `only`, and with a name that fits `text`. Lists `most` of them and
+/// counts the rest.
+pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> CopiesView {
+    let last = store.copies.about(only);
     let Last {
         number,
+        only: wide,
         running,
         check,
-    } = store.copies.lock().clone();
+    } = last.unwrap_or_else(|| Last {
+        number: 0,
+        only: only.into(),
+        running: false,
+        check: Arc::default(),
+    });
+    let other = |l: &&Last| l.running && l.number != number && !l.check.stop.load(Relaxed);
+    let busy = store
+        .copies
+        .lock()
+        .iter()
+        .find(other)
+        .map(|l| l.only.clone());
     let want = Pattern::new(text);
     let name = |path: &str| split(path).map_or(String::new(), |p| p.1.to_string());
     let (mut count, mut extra) = (0, 0);
@@ -152,7 +225,9 @@ pub fn view(store: &Store, root: &str, text: &str, most: usize) -> CopiesView {
         for (id, t) in found.iter().enumerate() {
             let here = |p: &str| root.is_empty() || within(p, root);
             let named = |p: &str| want.is_empty() || want.fits(&name(p));
-            if t.files.iter().any(|f| here(&f.path)) && t.files.iter().any(|f| named(&f.path)) {
+            let picked_type = |p: &str| only.is_empty() || is_picked(&ending(&name(p)), only);
+            let any = |fits: &dyn Fn(&str) -> bool| t.files.iter().any(|f| fits(&f.path));
+            if any(&here) && any(&named) && any(&picked_type) {
                 picked.push((id, t.clone()));
             }
         }
@@ -209,6 +284,8 @@ pub fn view(store: &Store, root: &str, text: &str, most: usize) -> CopiesView {
         .sum();
     CopiesView {
         number,
+        only: wide,
+        busy,
         running,
         stopped: check.stop.load(Relaxed),
         step: check.step.load(Relaxed),
@@ -225,8 +302,8 @@ pub fn view(store: &Store, root: &str, text: &str, most: usize) -> CopiesView {
 /// Moves the chosen files to the Recycle Bin, each as a set and a place in it.
 pub fn clear(store: &Arc<Store>, number: u64, chosen: &[(usize, usize)]) -> Result<(), String> {
     let changed = || "The list has changed. Check it and try again.".to_string();
-    let last = store.copies.lock().clone();
-    if last.running || last.number != number || chosen.is_empty() {
+    let last = store.copies.numbered(number).ok_or_else(changed)?;
+    if last.running || chosen.is_empty() {
         return Err(changed());
     }
     let mut jobs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -326,7 +403,6 @@ fn clear_all(store: &Store, check: &Check, drives: &[Volume], jobs: Vec<Job>) {
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
-    use std::time::Duration;
 
     /// A store of its own, and a folder with throwaway files in it.
     fn world(name: &str) -> (Arc<Store>, PathBuf) {
@@ -348,10 +424,21 @@ mod tests {
             names: names.iter().map(|n| n.to_string()).collect(),
             project: false,
         };
-        let mut last = store.copies.lock();
-        last.number += 1;
-        last.check = Arc::default();
-        copies::find(&[folder], 1, &last.check);
+        let check = keep(store, "", false);
+        copies::find(&[folder], 1, &check);
+    }
+
+    fn keep(store: &Store, only: &str, running: bool) -> Arc<Check> {
+        let check: Arc<Check> = Arc::default();
+        let mut all = store.copies.lock();
+        let number = all.iter().map(|l| l.number).max().unwrap_or(0) + 1;
+        all.push(Last {
+            number,
+            only: only.into(),
+            running,
+            check: check.clone(),
+        });
+        check
     }
 
     fn done(store: &Store) -> crate::store::Cleaning {
@@ -369,13 +456,13 @@ mod tests {
         }
         check(&store, &dir, &["a.txt", "b.txt", "c.txt"]);
         let root = dir.to_str().unwrap()[..3].to_string();
-        let seen = view(&store, &root, "", 10);
+        let seen = view(&store, &root, "", "", 10);
         assert_eq!((seen.count, seen.sets[0].files.len()), (1, 3));
         assert_eq!(seen.undo, 0);
-        assert_eq!(view(&store, "?:\\", "", 10).count, 0);
-        assert_eq!(view(&store, "", "B.*", 10).count, 1);
-        assert_eq!(view(&store, "", "z", 10).count, 0);
-        assert!(view(&store, "", "", 0).sets.is_empty());
+        assert_eq!(view(&store, "?:\\", "", "", 10).count, 0);
+        assert_eq!(view(&store, "", "B.*", "", 10).count, 1);
+        assert_eq!(view(&store, "", "z", "", 10).count, 0);
+        assert!(view(&store, "", "", "", 0).sets.is_empty());
 
         // Another list, everything, or something that isn't there.
         let number = seen.number;
@@ -395,7 +482,7 @@ mod tests {
         let left = || std::fs::read_dir(dir.join("x")).unwrap().count();
         assert_eq!(left(), 1);
         // One alone is no copy any more.
-        let seen = view(&store, "", "", 10);
+        let seen = view(&store, "", "", "", 10);
         assert_eq!((seen.count, seen.undo), (0, 2));
 
         // Something from the other page stays in the bin, and so does its note.
@@ -413,7 +500,81 @@ mod tests {
         assert_eq!(store.undoable(&root, true), 0);
         assert_eq!(store.undoable(&root, false), 1);
         // And what came back is in the list again.
-        assert_eq!(view(&store, "", "", 10).sets[0].files.len(), 3);
+        assert_eq!(view(&store, "", "", "", 10).sets[0].files.len(), 3);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_picked_type_shows_and_reads_nothing_else() {
+        let (store, dir) = world("types");
+        let all = ["a.jpg", "b.PNG", "c.mp4", "d.mp4", "e", "f"];
+        for (n, name) in all.iter().enumerate() {
+            std::fs::write(dir.join("x").join(name), [n as u8 / 2; 9000]).unwrap();
+        }
+        check(&store, &dir, &all);
+        let sets = |only: &str| -> Vec<String> {
+            let v = view(&store, "", "", only, 10);
+            v.sets.into_iter().map(|s| s.name).collect()
+        };
+        assert_eq!(sets("").len(), 3);
+        assert_eq!(sets("Pictures"), ["a.jpg"]);
+        assert_eq!(sets(".png"), ["a.jpg"]);
+        assert_eq!(sets(".mp4"), ["c.mp4"]);
+        assert_eq!(sets("."), ["e"]);
+        assert!(sets("Documents").is_empty());
+
+        let folder = |names: &[&str]| Folder {
+            path: String::new(),
+            disk: 0,
+            names: names.iter().map(|n| n.to_string()).collect(),
+            project: false,
+        };
+        let mut folders = vec![folder(&all), folder(&["g.txt"])];
+        pick(&mut folders, "Pictures");
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].names, ["a.jpg", "b.PNG"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn every_type_has_a_check_of_its_own() {
+        let (store, dir) = world("checks");
+        let shown = |only: &str| view(&store, "", "", only, 10).number;
+        assert_eq!((shown(""), shown("Videos")), (0, 0));
+        keep(&store, "Videos", false);
+        // It says nothing about the rest, but all about one kind of video.
+        assert_eq!((shown(""), shown("Pictures")), (0, 0));
+        assert_eq!((shown("Videos"), shown(".mp4")), (1, 1));
+        let all = keep(&store, "", true);
+        // What is known already stays in sight while everything is compared.
+        assert_eq!((shown(""), shown("Pictures"), shown("Videos")), (2, 2, 1));
+        all.stop.store(true, Relaxed);
+        assert_eq!((shown(""), shown("Pictures"), shown("Videos")), (2, 2, 1));
+        assert!(clear(&store, 2, &[(0, 0)]).is_err(), "still running");
+
+        let pictures = keep(&store, "Pictures", true);
+        let seen = view(&store, "", "", "Videos", 10);
+        assert_eq!((seen.number, seen.busy.as_deref()), (1, Some("Pictures")));
+        // A new one stops what is running, and waits for it to end.
+        assert!(find(&store, "Pictures").is_err());
+        find(&store, "Videos").unwrap();
+        assert!(pictures.stop.load(Relaxed));
+        let running = |n: u64| store.copies.numbered(n).is_some_and(|l| l.running);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(running(4));
+        for l in store.copies.lock().iter_mut().filter(|l| l.number < 4) {
+            l.running = false;
+        }
+        while running(4) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((shown("Videos"), shown("Pictures")), (4, 3));
+        // Everything again, to the end, answers for every type.
+        keep(&store, "", false);
+        assert_eq!((shown("Videos"), shown("Pictures")), (5, 5));
+        // Until the user looks again at one of them.
+        keep(&store, "Videos", true);
+        assert_eq!((shown("Videos"), shown(".mp4"), shown("")), (6, 5, 5));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -123,19 +123,20 @@ fn files(store: Shared, root: &str, text: &str, only: &str) -> files::FilesView 
 }
 
 /// Starts comparing files, which takes a while. [`copies`] says how it goes.
+/// `only` is as in [`files`].
 #[tauri::command(async)]
-fn find_copies(store: Shared) -> Result<(), String> {
-    copies::find(store.inner())
+fn find_copies(store: Shared, only: &str) -> Result<(), String> {
+    copies::find(store.inner(), only)
 }
 
 #[tauri::command]
-fn stop_copies(store: Shared) {
-    copies::stop(&store);
+fn stop_copies(store: Shared, check: u64) {
+    copies::stop(&store, check);
 }
 
 #[tauri::command(async)]
-fn copies(store: Shared, root: &str, text: &str, most: usize) -> copies::CopiesView {
-    copies::view(&store, root, text, most)
+fn copies(store: Shared, root: &str, text: &str, only: &str, most: usize) -> copies::CopiesView {
+    copies::view(&store, root, text, only, most)
 }
 
 /// Moves copies to the Recycle Bin. Each is a set and a file in it, by number.

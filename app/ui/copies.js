@@ -8,14 +8,16 @@ import { call, el, icon, key, plural, size, day, ask, upOf, leaf } from './kit.j
 const MORE = 100;          // sets to list at first, and with each "Show more"
 
 let app;                   // what main.js lends us
-let page;                  // what files.js lends us: `redraw` and `shown`
+let page;                  // what files.js lends us
 let root = '';             // '' is every drive
 let drives = [];
 let text = '';
+let only = '';             // one type, or one ending such as .mp4
 let most = MORE;
 let data = null;
 let asked = 0;
 let timer;
+let seen = '';             // what `data` was asked about
 let meter = null;          // the progress bar on screen
 let working = null;        // a clean-up in progress
 let result = null;         // how the last one went
@@ -33,10 +35,10 @@ export function begin(given, lent) {
   addEventListener('focus', () => { if (page.shown() && data?.number && !data.running && !working) load(); });
 }
 
-export function show(where, now, want) {
+export function show(where, now, want, type) {
   // A tick that can't be seen could clear something by mistake.
-  if (where !== root || want !== text) { picked.clear(); most = MORE; }
-  [root, drives, text] = [where, now, want];
+  if (where !== root || want !== text || type !== only) { picked.clear(); most = MORE; }
+  [root, drives, text, only] = [where, now, want, type];
   load();
 }
 
@@ -44,22 +46,24 @@ async function load() {
   const mine = ++asked;
   clearTimeout(timer);
   let got;
-  try { got = await call('copies', { root, text, most }); } catch (e) { return app.say(String(e)); }
+  try { got = await call('copies', { root, text, only, most }); } catch (e) { return app.say(String(e)); }
   if (mine !== asked) return;
   if (got.number !== data?.number || got.running) picked.clear();
-  const same = data?.running && ['number', 'running', 'stopped', 'count'].every((k) => data[k] === got[k]);
+  const about = [root, text, only, most].join('|');
+  const same = (got.running || got.busy != null) && seen === about && ['number', 'running', 'busy', 'stopped', 'count'].every((k) => data?.[k] === got[k]);
+  seen = about;
   data = got;
   const there = new Set(got.sets.flatMap((t) => t.files.map((f) => id(t, f))));
   for (const k of picked.keys()) if (!there.has(k)) picked.delete(k);
   if (!page.shown()) return;
-  if (!same || !advance()) page.redraw();
-  if (got.running) timer = setTimeout(load, 500);
+  if (!same || (got.running && !advance())) page.redraw();
+  if (got.running || got.busy != null) timer = setTimeout(load, 500);
 }
 
 async function find() {
   result = null;
   app.say('');
-  try { await call('find_copies'); } catch (e) { app.say(String(e)); }
+  try { await call('find_copies', { only }); } catch (e) { app.say(String(e)); }
   load();
 }
 
@@ -67,12 +71,17 @@ async function find() {
 
 export function draw(box, tabs) {
   const again = data?.number && !data.running && !working;
-  const row = el('div', { className: 'row-of' }, tabs, again ? key(el('button', { className: 'pill', onclick: find }, 'Look again'), 'again') : null);
+  const row = el('div', { className: 'row-of' }, tabs,
+    only ? key(el('button', { className: 'pill', onclick: page.allTypes }, 'Show all types'), 'all types') : null,
+    data?.running && data.only !== only ? key(el('button', { className: 'pill', title: 'Stops comparing everything else, so this is quicker', onclick: find }, `Compare only ${page.named(only)}`), 'narrow') : null,
+    again ? key(el('button', { className: 'pill', onclick: find }, 'Look again'), 'again') : null);
   if (!data) return box.replaceChildren(el('header', {}, el('strong', {}, 'Looking'), row));
   if (!data.number) {
     return box.replaceChildren(el('header', {}, el('strong', {}, 'Copies'), row), ...[undoLine()].filter(Boolean),
       el('div', { className: 'start' }, el('h1', {}, 'Find files you have twice'),
-        el('p', {}, 'This compares what is in your files, whatever they are called. It can take a while. You can keep using your PC.'),
+        el('p', {}, only ? `This looks at ${page.named(only)} only, which is quicker. It compares what is in them, whatever they are called. You can keep using your PC.`
+          : 'This compares what is in your files, whatever they are called. It can take a while. You can keep using your PC. To be quicker, pick a type on the left first.'),
+        data.busy != null ? el('p', {}, `The app is comparing ${page.named(data.busy)} now. Starting this stops that.`) : null,
         key(el('button', { className: 'pill main', onclick: find }, 'Find copies'), 'find')));
   }
   const sets = data.sets;
@@ -80,14 +89,14 @@ export function draw(box, tabs) {
   box.replaceChildren(
     el('header', {},
       el('strong', {}, !none ? size(data.extra) : data.running ? 'Looking' : data.stopped ? 'None so far' : 'No copies'),
-      none ? null : el('span', {}, data.running ? 'in copies so far' : 'in copies'),
+      none ? null : el('span', {}, `in copies${only ? ` of ${page.named(only)}` : ''}${data.running ? ' so far' : ''}`),
       row,
       data.running ? el('p', {}, 'You can keep using your PC.') : none ? null : el('p', {}, 'These hold exactly the same. Tick the ones you don\'t need. One of each always stays.'),
       data.stopped && !data.running ? el('p', {}, 'You stopped early, so there may be more.') : null),
     el('div', { className: 'scroll' }, ...[
       outcome() || undoLine(),
       ...sets.map(set),
-      none && !data.running ? el('div', { className: 'empty' }, text ? 'No copies match that.' : data.stopped ? 'None were found before you stopped.' : 'None of your files of 1 MB or more is there twice.') : null,
+      none && !data.running ? el('div', { className: 'empty' }, text ? 'No copies match that.' : data.stopped ? 'None were found before you stopped.' : only ? `No ${page.named(only)} of 1 MB or more are there twice.` : 'None of your files of 1 MB or more is there twice.') : null,
       data.count > sets.length ? key(el('button', { className: 'pill more', onclick: () => { most += MORE; load(); } }, `Show more of ${plural(data.count, 'set')}`), 'more') : null,
       data.running ? null : el('p', { className: 'foot' }, ['Files under 1 MB are not compared, nor what belongs to Windows, apps and games.',
         data.unread ? `${plural(data.unread, 'file')} could not be read, mostly because something is using ${data.unread > 1 ? 'them' : 'it'}.` : ''].filter(Boolean).join(' ')),
@@ -142,7 +151,7 @@ function advance() {
 function footer(none) {
   if (working || data.running) {
     meter = { fill: el('i'), words: el('span') };
-    const stop = () => (working ? call('stop_cleaning') : call('stop_copies').then(load));
+    const stop = () => (working ? call('stop_cleaning') : call('stop_copies', { check: data.number }).then(load));
     const bar = el('footer', {}, el('div', { className: 'bar' }, meter.fill), meter.words,
       key(el('button', { className: 'pill', disabled: working ? working.stop : data.stopped, onclick: stop }, 'Stop'), 'stop'));
     const [share, words] = progress();

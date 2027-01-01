@@ -4,7 +4,7 @@ use crate::facts::{facts, scans, Who};
 use crate::store::Store;
 use crate::view::unix;
 use disklens_core::clean::path_now;
-use disklens_core::kinds::{ending, kind, Pattern, KINDS, OTHER};
+use disklens_core::kinds::{ending, is_picked, kind, Pattern, KINDS, OTHER};
 use disklens_core::Tree;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -62,14 +62,11 @@ pub fn files(store: &Store, root: &str, text: &str, only: &str) -> FilesView {
                 continue;
             }
             let end = ending(&name);
-            let fits = match only.strip_prefix('.') {
-                Some(one) => one == end,
-                None => only.is_empty(),
-            };
+            let fits = is_picked(&end, only);
             let of = ends.entry(end).or_insert_with_key(|e| (kind(e), 0, 0));
             of.1 += f.bytes;
             of.2 += 1;
-            if fits || of.0 == only {
+            if fits {
                 hits.push((f.bytes, n, i));
                 bytes += f.bytes;
             }

@@ -32,6 +32,15 @@ pub fn kind(ending: &str) -> &'static str {
     KINDS.iter().find(has).map_or(OTHER, |k| k.0)
 }
 
+/// Whether an [`ending`] is what the user picked: a type, one ending such as
+/// `.mp4`, or nothing in particular.
+pub fn is_picked(ending: &str, only: &str) -> bool {
+    match only.strip_prefix('.') {
+        Some(one) => one == ending,
+        None => only.is_empty() || kind(ending) == only,
+    }
+}
+
 /// Matches names the way a person types them. With `*` or `?` the whole name
 /// has to fit, as in `*.mp4`. Without them, any part of it will do.
 pub struct Pattern {
@@ -103,6 +112,9 @@ mod tests {
         assert_eq!(kind(&ending("a.b.MKV")), "Videos");
         assert_eq!(kind(&ending("no ending")), OTHER);
         assert_eq!(ending("Mr. Smith goes"), "");
+        assert!(is_picked("mkv", "") && is_picked("mkv", "Videos") && is_picked("mkv", ".mkv"));
+        assert!(!is_picked("mkv", "Pictures") && !is_picked("mkv", ".mp4"));
+        assert!(is_picked("", ".") && is_picked("", OTHER) && !is_picked("mkv", "."));
         let mut all: Vec<&str> = KINDS.iter().flat_map(|k| k.1.split(' ')).collect();
         let count = all.len();
         all.sort();
