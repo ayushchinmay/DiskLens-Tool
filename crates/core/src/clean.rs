@@ -861,20 +861,7 @@ fn browser_caches(tree: &Tree, root: &str, p: &Places) -> Vec<(String, &'static 
 pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<String>, String> {
     let gone = || "It is already gone.".to_string();
     let (parent, name) = split(&c.path).ok_or("That is a whole drive.")?;
-    // A link anywhere on the way would mean we're about to touch another place.
-    let mut at = String::new();
-    for part in c.path.split('\\') {
-        at = if at.is_empty() {
-            format!("{part}\\")
-        } else {
-            crate::clean::join(&at, part)
-        };
-        match win::is_link(&win::wide(&at)) {
-            Some(false) => {}
-            Some(true) => return Err("It now points to another place.".into()),
-            None => return Err(gone()),
-        }
-    }
+    straight(&c.path)?;
     let entry = list(parent)
         .ok()
         .and_then(|l| l.into_iter().find(|e| e.name.eq_ignore_ascii_case(name)))
@@ -909,6 +896,25 @@ pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<S
         return Err("It no longer looks safe to remove, so it was left alone.".into());
     }
     Ok(vec![c.path.clone()])
+}
+
+/// Makes sure there is no link anywhere on the way, which would mean that we
+/// are about to touch another place.
+pub(crate) fn straight(path: &str) -> Result<(), String> {
+    let mut at = String::new();
+    for part in path.split('\\') {
+        at = if at.is_empty() {
+            format!("{part}\\")
+        } else {
+            join(&at, part)
+        };
+        match win::is_link(&win::wide(&at)) {
+            Some(false) => {}
+            Some(true) => return Err("It now points to another place.".into()),
+            None => return Err("It is already gone.".into()),
+        }
+    }
+    Ok(())
 }
 
 /// Items in the temporary folder that nothing has touched for a while. Looks

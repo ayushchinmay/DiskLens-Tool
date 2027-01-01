@@ -1,0 +1,219 @@
+// Copies on the Files page: files that hold exactly the same, whatever they are
+// called, and clearing the ones the user picks.
+//
+// Nothing starts ticked, one of each always stays, and nothing moves without a
+// yes in the dialog.
+import { call, el, icon, key, plural, size, day, ask, upOf, leaf } from './kit.js';
+
+const MORE = 100;          // sets to list at first, and with each "Show more"
+
+let app;                   // what main.js lends us
+let page;                  // what files.js lends us: `redraw` and `shown`
+let root = '';             // '' is every drive
+let drives = [];
+let text = '';
+let most = MORE;
+let data = null;
+let asked = 0;
+let timer;
+let meter = null;          // the progress bar on screen
+let working = null;        // a clean-up in progress
+let result = null;         // how the last one went
+const picked = new Map();  // what the user ticked: 'set file' to both
+
+const id = (t, f) => `${t.id} ${f.id}`;
+const total = (list) => list.reduce((n, p) => n + p.file.bytes, 0);
+
+export function begin(given, lent) {
+  app = given;
+  page = lent;
+  // Some may have been deleted or moved while the window was behind others.
+  addEventListener('focus', () => { if (page.shown() && data?.number && !data.running && !working) load(); });
+}
+
+export function show(where, now, want) {
+  // A tick that can't be seen could clear something by mistake.
+  if (where !== root || want !== text) { picked.clear(); most = MORE; }
+  [root, drives, text] = [where, now, want];
+  load();
+}
+
+async function load() {
+  const mine = ++asked;
+  clearTimeout(timer);
+  let got;
+  try { got = await call('copies', { root, text, most }); } catch (e) { return app.say(String(e)); }
+  if (mine !== asked) return;
+  if (got.number !== data?.number || got.running) picked.clear();
+  const same = data?.running && ['number', 'running', 'stopped', 'count'].every((k) => data[k] === got[k]);
+  data = got;
+  const there = new Set(got.sets.flatMap((t) => t.files.map((f) => id(t, f))));
+  for (const k of picked.keys()) if (!there.has(k)) picked.delete(k);
+  if (!page.shown()) return;
+  if (!same || !advance()) page.redraw();
+  if (got.running) timer = setTimeout(load, 500);
+}
+
+async function find() {
+  result = null;
+  app.say('');
+  try { await call('find_copies'); } catch (e) { app.say(String(e)); }
+  load();
+}
+
+// ---- drawing ----
+
+export function draw(box, tabs) {
+  const again = data?.number && !data.running && !working;
+  const row = el('div', { className: 'row-of' }, tabs, again ? key(el('button', { className: 'pill', onclick: find }, 'Look again'), 'again') : null);
+  if (!data) return box.replaceChildren(el('header', {}, el('strong', {}, 'Looking'), row));
+  if (!data.number) {
+    return box.replaceChildren(el('header', {}, el('strong', {}, 'Copies'), row), ...[undoLine()].filter(Boolean),
+      el('div', { className: 'start' }, el('h1', {}, 'Find files you have twice'),
+        el('p', {}, 'This compares what is in your files, whatever they are called. It can take a while. You can keep using your PC.'),
+        key(el('button', { className: 'pill main', onclick: find }, 'Find copies'), 'find')));
+  }
+  const sets = data.sets;
+  const none = !sets.length;
+  box.replaceChildren(
+    el('header', {},
+      el('strong', {}, !none ? size(data.extra) : data.running ? 'Looking' : data.stopped ? 'None so far' : 'No copies'),
+      none ? null : el('span', {}, data.running ? 'in copies so far' : 'in copies'),
+      row,
+      data.running ? el('p', {}, 'You can keep using your PC.') : none ? null : el('p', {}, 'These hold exactly the same. Tick the ones you don\'t need. One of each always stays.'),
+      data.stopped && !data.running ? el('p', {}, 'You stopped early, so there may be more.') : null),
+    el('div', { className: 'scroll' }, ...[
+      outcome() || undoLine(),
+      ...sets.map(set),
+      none && !data.running ? el('div', { className: 'empty' }, text ? 'No copies match that.' : data.stopped ? 'None were found before you stopped.' : 'None of your files of 1 MB or more is there twice.') : null,
+      data.count > sets.length ? key(el('button', { className: 'pill more', onclick: () => { most += MORE; load(); } }, `Show more of ${plural(data.count, 'set')}`), 'more') : null,
+      data.running ? null : el('p', { className: 'foot' }, ['Files under 1 MB are not compared, nor what belongs to Windows, apps and games.',
+        data.unread ? `${plural(data.unread, 'file')} could not be read, mostly because something is using ${data.unread > 1 ? 'them' : 'it'}.` : ''].filter(Boolean).join(' ')),
+    ].filter(Boolean)),
+    ...[footer(none)].filter(Boolean));
+}
+
+function set(t) {
+  const going = t.files.filter((f) => picked.has(id(t, f))).length;
+  return el('section', { className: 'twin' },
+    el('div', { className: 'role' }, el('b', {}, t.name), el('span', { className: 'size', title: 'What you get back if only one stays' }, size(t.extra)),
+      el('small', {}, `${t.files.length} times, ${size(t.length)} each`)),
+    ...t.files.map((f) => one(t, f, going)));
+}
+
+function one(t, f, going) {
+  const k = id(t, f);
+  const on = picked.has(k);
+  const last = !on && going === t.files.length - 1;
+  const box = key(el('input', { type: 'checkbox', checked: on, disabled: last || data.running || !!working, ariaLabel: `Clear ${f.path}` }), `copy ${k}`);
+  box.onchange = () => { box.checked ? picked.set(k, { set: t, file: f }) : picked.delete(k); page.redraw(); };
+  const name = leaf(f.path);
+  const about = [name === t.name ? '' : `Called "${name}"`, f.app ? `${f.app.name} may use this one` : '', f.created > 0 ? `Here since ${day(f.created)}` : ''].filter(Boolean).join('. ');
+  return el('div', { className: 'item', title: last ? 'One always has to stay' : f.path },
+    el('label', {}, box, el('span', { className: 'label' }, el('b', {}, upOf(f.path)), el('small', {}, about))),
+    going ? el('span', { className: `fate${on ? '' : ' stays'}` }, on ? 'Goes' : 'Stays') : null,
+    el('button', { className: 'icon reveal', title: 'Show in File Explorer', ariaLabel: `Show ${f.path} in File Explorer`, onclick: () => app.reveal(f) }, icon('open')));
+}
+
+// How far along the clean-up or the check is, and what to say about it.
+function progress() {
+  if (working) return [working.done / Math.max(1, working.total), working.stop ? 'Stopping after this one' : working.now || 'Starting'];
+  // Reading whole files takes nearly all of the time.
+  const part = data.done / Math.max(1, data.total);
+  return [[0, part * 0.05, 0.05 + part * 0.15, 0.2 + part * 0.8][data.step],
+    data.stopped ? 'Stopping' : data.step < 3 ? 'Looking for files of the same size' : `Comparing, ${size(data.done)} of ${size(data.total)}`];
+}
+// Moves the bar without drawing anything again, or a click on Stop could fall
+// between two buttons.
+function advance() {
+  if (!meter?.fill.isConnected) return false;
+  const [share, words] = progress();
+  meter.fill.style.setProperty('width', `${Math.min(1, share) * 100}%`);
+  meter.words.textContent = words;
+  return true;
+}
+
+function footer(none) {
+  if (working || data.running) {
+    meter = { fill: el('i'), words: el('span') };
+    const stop = () => (working ? call('stop_cleaning') : call('stop_copies').then(load));
+    const bar = el('footer', {}, el('div', { className: 'bar' }, meter.fill), meter.words,
+      key(el('button', { className: 'pill', disabled: working ? working.stop : data.stopped, onclick: stop }, 'Stop'), 'stop'));
+    const [share, words] = progress();
+    meter.fill.style.setProperty('width', `${Math.min(1, share) * 100}%`);
+    meter.words.textContent = words;
+    return bar;
+  }
+  if (none) return null;
+  const list = [...picked.values()];
+  return el('footer', {}, key(el('button', { className: 'go', disabled: !list.length, onclick: askClear }, list.length ? `Move ${size(total(list))} to the Recycle Bin` : 'Tick what you want to clear'), 'go'));
+}
+
+// ---- clearing ----
+
+async function askClear() {
+  const list = [...picked.values()];
+  const number = data.number;
+  const sets = [...new Set(list.map((p) => p.set))];
+  const lines = sets.map((t) => {
+    const go = list.filter((p) => p.set === t);
+    const stay = t.files.filter((f) => !go.some((p) => p.file.id === f.id));
+    return el('div', { className: 'line' }, el('span', {}, el('b', {}, t.name),
+      ...go.map((p) => el('small', {}, `Goes: ${p.file.path}`)), el('small', {}, `Stays: ${stay[0].path}${stay.length > 1 ? ` and ${stay.length - 1} more` : ''}`)),
+    el('span', { className: 'size' }, size(total(go))));
+  });
+  const yes = await ask(`Move ${plural(list.length, 'file')} to the Recycle Bin?`, [
+    el('div', { className: 'lines tall' }, ...lines),
+    el('p', { className: 'after' }, 'Nothing is deleted for good yet. This page can put it all back until the Recycle Bin is emptied.'),
+  ], [{ text: 'Cancel', say: '', first: true }, { text: 'Move to Recycle Bin', say: 'yes', look: 'main' }]);
+  if (!yes) return;
+  result = null;
+  app.say('');
+  try { await call('clear_copies', { check: number, chosen: list.map((p) => [p.set.id, p.file.id]) }); } catch (e) { app.say(String(e)); return load(); }
+  watch();
+}
+
+async function watch() {
+  working = { done: 0, total: 1, now: '' };
+  if (page.shown()) page.redraw();
+  while (working) {
+    const was = working.stop;
+    try { working = await call('cleaning'); } catch (e) { app.say(String(e)); break; }
+    if (!working.running) break;
+    if (page.shown() && (was !== working.stop || !advance())) page.redraw();
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  result = working;
+  working = null;
+  picked.clear();
+  await app.recount();
+}
+
+function outcome() {
+  if (!result) return null;
+  const r = result;
+  const [title, words] = r.back != null ? [r.back ? `${plural(r.back, 'file')} put back` : 'Nothing was put back', '']
+    : r.count ? [`Moved ${size(r.moved)} to the Recycle Bin`, 'You get the space once the bin is emptied, on the Free up space page.'] : ['Nothing was moved', ''];
+  return el('section', { className: 'outcome', role: 'status' },
+    el('b', {}, title), words ? el('p', {}, words) : null,
+    r.left?.length ? el('details', { open: !r.count && !r.back }, el('summary', {}, `${plural(r.left.length, 'file')} stayed where ${r.left.length > 1 ? 'they were' : 'it was'}`),
+      ...r.left.slice(0, 30).map((l) => el('p', { title: l.path }, el('b', {}, l.title), ` ${l.why}`))) : null,
+    r.count && data.undo ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', onclick: putBack }, 'Put back'), 'back')) : null,
+    key(el('button', { className: 'icon', title: 'Dismiss', ariaLabel: 'Dismiss', onclick: () => { result = null; page.redraw(); } }, '×'), 'dismiss'));
+}
+
+function undoLine() {
+  if (!data.undo || data.running || working) return null;
+  return el('div', { className: 'item undo' }, el('span', { className: 'label' }, el('b', {}, `${plural(data.undo, 'file')} cleared here`), el('small', {}, 'Changed your mind? This puts them back where they were.')),
+    key(el('button', { className: 'pill', onclick: putBack }, 'Put back'), 'back'));
+}
+
+async function putBack() {
+  if (working) return;
+  app.say('');
+  try {
+    const [back, left] = await call('put_back', { roots: root ? [root] : drives.map((d) => d.root), copies: true });
+    result = { back, left };
+  } catch (e) { app.say(String(e)); }
+  await app.recount();
+}

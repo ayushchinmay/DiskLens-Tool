@@ -574,7 +574,7 @@ pub fn space(store: &Store) -> SpaceView {
                 root: v.root.clone(),
                 bytes,
                 items,
-                undo: store.undoable(&v.root),
+                undo: store.undoable(&v.root, false),
             });
         }
         let Some(s) = d.scanned else {

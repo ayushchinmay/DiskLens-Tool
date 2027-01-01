@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod changes;
 pub mod clean;
+pub mod copies;
 pub mod explain;
 pub mod history;
 pub mod icon;

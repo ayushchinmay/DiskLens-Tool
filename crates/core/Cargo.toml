@@ -16,6 +16,7 @@ version = "0.61"
 features = [
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp",
@@ -34,3 +35,8 @@ features = [
 [dependencies.windows]
 version = "0.61"
 features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"]
+
+# Lets the tests make files that are only online.
+[dev-dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Storage_CloudFilters"]

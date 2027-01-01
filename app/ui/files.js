@@ -1,7 +1,8 @@
 // The Files view: types of file on the left, and the biggest files, or files
-// that look like copies, on the right.
+// that are there more than once, on the right.
+import * as copies from './copies.js';
 import { face } from './faces.js';
-import { call, $, el, icon, key, plural, size, percent, rootOf, day, split, saveTable } from './kit.js';
+import { call, $, el, icon, key, plural, size, percent, rootOf, day, split, saveTable, upOf, leaf } from './kit.js';
 
 // Fixed, so a type keeps its colour. The rest are neutral.
 const K = { 'Videos': 2, 'Pictures': 1, 'Games': 5, 'AI models': 6, 'Archives and installers': 4, 'Programs': 3, 'Virtual disks': 7, 'Music and sound': 8 };
@@ -11,7 +12,6 @@ let app;                   // what main.js lends us
 let root = '';             // '' is every drive
 let drives = [];
 let data = null;
-let twins = null;          // possible copies
 let old = true;
 let text = '';
 let only = '';             // one type, or one ending such as .mp4
@@ -19,13 +19,16 @@ let tab = 'big';           // or 'copies'
 let asked = 0;
 const open = new Set();    // types showing their endings
 
-export function begin(given) { app = given; }
+export function begin(given) {
+  app = given;
+  copies.begin(given, { redraw: () => draw(), shown: () => !$('files').hidden && tab === 'copies' });
+}
 export function stale() { old = true; }
 export function show(where, now) {
   const moved = where !== root;
   root = where;
   drives = now;
-  if (moved || old) { if (moved) only = ''; load(); } else draw();
+  if (moved || old) { if (moved) only = ''; load(); } else { draw(); if (tab === 'copies') copies.show(root, drives, text); }
 }
 export function look(want) {
   if (want.trim() === text) return;
@@ -36,22 +39,14 @@ export function look(want) {
 async function load() {
   const mine = ++asked;
   old = false;
-  twins = null;
   draw();
   try {
     const got = await call('files', { root, text, only });
     if (mine !== asked) return;
     data = got;
     draw(true);
-    if (tab === 'copies') await loadTwins();
+    if (tab === 'copies') copies.show(root, drives, text);
   } catch (e) { app.say(String(e)); }
-}
-async function loadTwins() {
-  const mine = asked;
-  const got = await call('copies', { root });
-  if (mine !== asked) return;
-  twins = got;
-  draw();
 }
 
 function draw(top) {
@@ -124,13 +119,13 @@ function ending(k, [end, bytes, count], most) {
 function drawTop() {
   const box = $('top');
   if (!data || drives.every((d) => !d.scannedAt)) return blank(box, '', '');
-  const tabs = el('div', { className: 'kinds', role: 'group' }, ...[['big', 'Biggest files'], ['copies', 'Possible copies']].map(([id, name]) => {
-    const b = key(el('button', { onclick: () => { if (tab === id) return; tab = id; draw(true); if (id === 'copies' && !twins) loadTwins().catch((e) => app.say(String(e))); } }, name), `tab ${id}`);
+  const tabs = el('div', { className: 'kinds', role: 'group' }, ...[['big', 'Biggest files'], ['copies', 'Copies']].map(([id, name]) => {
+    const b = key(el('button', { onclick: () => { if (tab === id) return; tab = id; draw(true); if (id === 'copies') copies.show(root, drives, text); } }, name), `tab ${id}`);
     b.setAttribute('aria-pressed', String(tab === id));
     return b;
   }));
   box.className = 'panel';
-  if (tab === 'copies') return drawCopies(box, tabs);
+  if (tab === 'copies') return copies.draw(box, tabs);
   const most = Math.max(1, ...data.rows.map((r) => r.bytes));
   box.replaceChildren(
     el('header', {},
@@ -143,35 +138,14 @@ function drawTop() {
       data.count > data.rows.length ? el('p', { className: 'foot' }, `Showing the biggest ${data.rows.length} of ${plural(data.count, 'file')}.`) : null));
 }
 
-const up = (p) => { const u = p.slice(0, p.lastIndexOf('\\')); return u.length < 3 ? `${u}\\` : u; };
-const leaf = (p) => p.split('\\').at(-1);
-
 function row(r, most) {
   return el('div', { className: `change k${colour(r.kind)}` },
     face(r.app || { name: leaf(r.path), icons: [] }),
-    key(el('button', { className: 'to', title: `${r.path}\nClick to show it on the map`, onclick: () => app.openInMap(up(r.path), r.path) },
-      el('b', {}, leaf(r.path), r.app ? el('i', {}, r.app.name) : null), el('small', { className: 'where' }, up(r.path))), `file ${r.path}`),
+    key(el('button', { className: 'to', title: `${r.path}\nClick to show it on the map`, onclick: () => app.openInMap(upOf(r.path), r.path) },
+      el('b', {}, leaf(r.path), r.app ? el('i', {}, r.app.name) : null), el('small', { className: 'where' }, upOf(r.path))), `file ${r.path}`),
     el('span', { className: 'size' }, size(r.bytes), r.modified > 0 ? el('small', { title: 'Last changed' }, day(r.modified)) : null),
     el('button', { className: 'icon reveal', title: 'Show in File Explorer', ariaLabel: `Show ${leaf(r.path)} in File Explorer`, onclick: () => app.reveal(r) }, icon('open')),
     el('span', { className: 'share', title: r.kind }, el('i', { style: { width: `${(r.bytes / most) * 100}%` } })));
-}
-
-function drawCopies(box, tabs) {
-  if (!twins) return box.replaceChildren(el('header', {}, el('strong', {}, 'Looking'), el('div', { className: 'row-of' }, tabs)));
-  box.replaceChildren(
-    el('header', {},
-      el('strong', {}, size(twins.extra)), el('span', {}, 'in possible copies'),
-      el('div', { className: 'row-of' }, tabs),
-      el('p', {}, 'Same name and size. Contents aren\'t compared, so check before you delete one.')),
-    el('div', { className: 'scroll' },
-      ...twins.sets.map((t) => el('section', { className: 'twin' },
-        el('div', { className: 'role' }, el('b', {}, t.name), el('span', { className: 'size' }, size(t.bytes * (t.places.length - 1))), el('small', {}, `${t.places.length} files of ${size(t.bytes)} each`)),
-        ...t.places.map((p) => el('div', { className: 'spot' },
-          key(el('button', { className: 'to', title: 'Show it on the map', onclick: () => app.openInMap(up(p.path), p.path) }, el('b', {}, up(p.path)), el('small', {}, [p.app?.name, p.modified > 0 ? `changed ${day(p.modified)}` : ''].filter(Boolean).join(', ').replace(/^c/, 'C'))), `twin ${p.path}`),
-          el('span', {}),
-          el('button', { className: 'icon reveal', title: 'Show in File Explorer', ariaLabel: `Show ${p.path} in File Explorer`, onclick: () => app.reveal(p) }, icon('open')))))),
-      !twins.sets.length ? el('div', { className: 'empty' }, 'No files of 10 MB or more share a name and size.') : null,
-      twins.count > twins.sets.length ? el('p', { className: 'foot' }, `Showing the biggest ${twins.sets.length} of ${plural(twins.count, 'set')}.`) : null));
 }
 
 async function save() {

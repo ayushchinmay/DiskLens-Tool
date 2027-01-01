@@ -286,7 +286,7 @@ async function putBack() {
   loading = true;
   app.say('');
   try {
-    const [back, left] = await call('put_back', { roots: undo().map((b) => b.root) });
+    const [back, left] = await call('put_back', { roots: undo().map((b) => b.root), copies: false });
     result = { back, left };
   } catch (e) { app.say(String(e)); }
   await load();

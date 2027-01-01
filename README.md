@@ -46,7 +46,8 @@ DiskLens Tool answers the questions people really have:
 |---|---|
 | 🗺️ **Map** | Folders drawn inside folders, as big as the space they use. Blocks or rings. |
 | 🧩 **Apps** | Every app with all of its folders added up, wherever they are |
-| 📄 **Files** | The biggest files, space by type, possible copies, and a list you can save |
+| 📄 **Files** | The biggest files, space by type, and a list you can save |
+| 👯 **Copies** | Finds files you have twice, whatever they are called, and clears the ones you pick |
 | 📈 **What changed** | A graph of the last day, week, month or year, and which folders grew |
 | 🧹 **Free up space** | Shows what is safe to clear, and can put it all back with one click |
 | ⚡ **Quick refresh** | Rereads only what changed since last time |
@@ -110,6 +111,11 @@ To remove the app, delete the file and the folder `%LOCALAPPDATA%\DiskLens`.
 3. Press **Move to the Recycle Bin** and confirm.
 4. Use your PC for a while. If all is well, empty the Recycle Bin to get the space. If not, press **Put back**.
 
+**Clear files you have twice**
+1. Open **Files**, choose **Copies** and press **Find copies**. It compares what is in the files, so it can take a while. You can keep using your PC.
+2. Tick the ones you don't need. One of each always stays.
+3. Press **Move to the Recycle Bin** and confirm. **Put back** undoes it.
+
 **See where the space went**
 1. Open **What changed** and choose 24 hours, 7 days, 30 days or 12 months.
 2. Click a bar to see what arrived then.
@@ -137,6 +143,7 @@ That question shaped the whole app.
 - **Open apps are left alone** until you close them.
 - **Everything goes to the Recycle Bin first,** whole or not at all. **Put back** returns it to where it was, also days later, until the bin is emptied.
 - **Each item is checked again** just before it moves. If it changed or is in use, it stays, and the app says why.
+- **Copies are told by what is in them,** not by name. One of each always stays, and both are checked again just before the other one moves. Files that are only online are never downloaded.
 - **Code projects are kept apart,** under *For developers*. Clearing those means a new install or build, so they are never called safe.
 
 ## Troubleshooting

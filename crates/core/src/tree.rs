@@ -282,20 +282,32 @@ impl Tree {
 
     /// The same for files directly inside one folder, by name and size.
     pub fn forget_files(&mut self, folder: DirId, gone: &[(String, u64)]) {
-        let names: std::collections::HashSet<&str> = gone.iter().map(|g| g.0.as_str()).collect();
+        let gone = gone
+            .iter()
+            .map(|(name, bytes)| (folder, name.clone(), *bytes));
+        self.forget_loose(&gone.collect::<Vec<_>>());
+    }
+
+    /// The same for files in many folders, each with its folder.
+    pub fn forget_loose(&mut self, gone: &[(DirId, String, u64)]) {
+        use std::collections::HashSet;
+        let folders: HashSet<DirId> = gone.iter().map(|g| g.0).collect();
+        let which: HashSet<(DirId, &str)> = gone.iter().map(|g| (g.0, g.1.as_str())).collect();
         let all = &self.names;
         self.files.retain(|f| {
             let name = &all[f.name.start as usize..f.name.start as usize + f.name.len as usize];
-            f.parent != folder || !names.contains(String::from_utf16_lossy(name).as_str())
+            !folders.contains(&f.parent)
+                || !which.contains(&(f.parent, String::from_utf16_lossy(name).as_str()))
         });
-        let bytes: u64 = gone.iter().map(|g| g.1).sum();
-        let d = &mut self.dirs[folder as usize];
-        d.own_bytes = d.own_bytes.saturating_sub(bytes);
-        d.own_files = d.own_files.saturating_sub(gone.len() as u32);
-        self.change(folder, |d| {
-            d.total_bytes = d.total_bytes.saturating_sub(bytes);
-            d.total_files = d.total_files.saturating_sub(gone.len() as u64);
-        });
+        for &(folder, _, bytes) in gone {
+            let d = &mut self.dirs[folder as usize];
+            d.own_bytes = d.own_bytes.saturating_sub(bytes);
+            d.own_files = d.own_files.saturating_sub(1);
+            self.change(folder, |d| {
+                d.total_bytes = d.total_bytes.saturating_sub(bytes);
+                d.total_files = d.total_files.saturating_sub(1);
+            });
+        }
         self.build_children();
     }
 

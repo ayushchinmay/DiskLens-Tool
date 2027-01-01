@@ -37,7 +37,7 @@ A free, open-source Windows app that answers four questions:
 ```
 
 - **Map:** folders drawn inside folders, next to a sorted list, for one drive or all of them. Every block can be selected, at any depth. Soft colours, one per top folder, and few labels: an earlier version with strong outlines and a text card was too harsh and too wordy. Pointing at a block shows its path, what it is and its app.
-- **Files:** the biggest files, and space by type.
+- **Files:** the biggest files, space by type, and files that are there more than once.
 - **Apps:** one total per app, split into the app itself, its settings and data, your files and saves, and folders elsewhere on your drives.
 - **What changed:** at the top, the space in use over time with a bar for each hour, day or month. Time before the first scan shows only new files, in another colour. Below on the left, files that appeared in the last day, 3 days, week or month, by the date they were created on the drive. On the right, which folders grew or shrank since an earlier scan, including space only Windows can open.
 - **Free up space:** one column, from safest to most careful: what is safe to clear in five groups that say what you would notice afterwards, the Recycle Bin, project folders ("For developers"), and the biggest things, only to look at, because most of a full disk is not junk. An earlier version had two panels side by side and ticked things by itself. Even a technical user found it confusing and did not trust it.
@@ -77,6 +77,37 @@ Rules for what is offered:
 - It never follows shortcuts or junctions into another folder.
 - "Put back" moves everything to where it was. It never replaces something that is there now. The list survives a restart and ends when the bin is emptied.
 - Emptying the bin has its own question, and is refused if the bin changed since it was shown.
+
+## Finding copies
+
+The first version listed files with the same name and size. That called different files copies, missed renamed ones, and left the checking to the user. Now only contents count.
+
+A check goes from cheap to thorough, and each step only looks at what the last one left:
+
+1. **Length**, from the folder listing, which opens no files. Not the size on disk that the scan keeps, because a compressed copy uses less.
+2. **The first and last 64 KB.** This drops nearly everything that only happens to be as long.
+3. **All of it**, as a SHA-256. The files worth most go first, so stopping early still leaves the best ones.
+
+It starts only when asked. It reads at Windows' background priority, one file at a time per disk.
+
+What is never in the list:
+
+| Left out | Why |
+|---|---|
+| Files with several names (hard links) | They are one file, and clearing a name frees nothing. This also holds when there is a true copy besides. |
+| Files that are only online | They use no space, and comparing them would download them. They are recognised before anything is read, and opened in a way that forbids a download. |
+| Windows, installed programs, games, AppData, `node_modules`, `site-packages`, and folders starting with a dot | Apps need their own copy. |
+| A folder holding a `.dll` or the like, and what is below it | It is a program that Windows doesn't know about. Not for the drive itself, Downloads, Desktop, Documents and the like, where a loose one proves nothing. |
+| Files under 1 MB | The scan doesn't keep their names. |
+
+Just before a file moves:
+
+- Another one from its set, which was not ticked, is opened so that nobody can change, move or delete it. If none can be confirmed, nothing in the set moves. So one always stays, whatever the window asks for.
+- The file itself is opened so that nobody can write to it.
+- Both must be what was compared. Dates are not trusted, because programs can set them to anything. Windows' change log number for the file is. If that moved on, or the drive has no log, the file is read again in full.
+- The two must not be one file by now, and no folder on the way may have become a link.
+
+"Put back" on this page returns only the copies. The one on Free up space returns everything.
 
 ## How scanning works
 
@@ -204,6 +235,7 @@ Anything left over goes under "No app found", which is where leftovers from unin
 
 - Compare totals with WinDirStat on the same folders.
 - Run removal tests only on throwaway folders, with decoys such as a real project folder named `target`.
+- Test copies with real cloud placeholders, made in a throwaway folder with Windows' own interface for them.
 - Test hard links, junctions, very long paths, locked files and a drive unplugged mid-scan.
 
 ## Build order
@@ -212,7 +244,7 @@ Done so far: 1 to 5, the What changed page and chart of 6, and the fast scan of 
 
 1. Scanner, saved index and correct totals. Save a snapshot on every scan from here on, so history starts early.
 2. All-drives window with Map and search.
-3. Free up space.
+3. Free up space. Later: finding copies by their contents.
 4. Quick refresh: re-read only the folders in Windows' change log.
 5. Apps view.
 6. What changed, then a chart over time and the background helper.

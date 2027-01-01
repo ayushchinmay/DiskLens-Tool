@@ -79,11 +79,14 @@ pub struct Cleaning {
 
 /// Something in the Recycle Bin that came from here.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct Moved {
-    drive: String,
-    title: String,
-    place: String,
-    in_bin: String,
+pub struct Moved {
+    pub drive: String,
+    pub title: String,
+    pub place: String,
+    pub in_bin: String,
+    /// Cleared on the Files page, because there is another one like it.
+    #[serde(default)]
+    pub copy: bool,
 }
 
 /// Something that stayed where it was, and why.
@@ -135,6 +138,8 @@ pub struct Store {
     settings: Mutex<Settings>,
     /// Which app everything belongs to, kept until something changes.
     pub facts: crate::facts::Kept,
+    /// The last look for files that are the same.
+    pub copies: crate::copies::Kept,
     /// When each drive's space in use was last noted, and how much it was.
     noted: Mutex<HashMap<String, (i64, u64)>>,
     /// Held while scanning: one drive at a time per physical disk.
@@ -583,24 +588,20 @@ impl Store {
             .clone()
     }
 
-    fn report(&self, f: impl FnOnce(&mut Cleaning)) {
+    pub fn report(&self, f: impl FnOnce(&mut Cleaning)) {
         f(&mut self.cleaning.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
-    /// Moves the chosen suggestions to the Recycle Bin, one at a time.
-    pub fn clean(self: &Arc<Self>, list: u64, chosen: &[usize]) -> Result<(), String> {
-        let mut offers = self.offers.lock().unwrap_or_else(|e| e.into_inner());
-        let jobs: Vec<Offer> = chosen
-            .iter()
-            .filter_map(|&n| offers.1.get(n).cloned())
-            .collect();
-        if offers.0 != list || jobs.is_empty() || jobs.len() != chosen.len() {
-            return Err("The list has changed. Check it and try again.".into());
-        }
-        if jobs
-            .iter()
-            .any(|(v, _)| !matches!(self.drive(&v.id).work, Work::Idle))
-        {
+    /// Runs a clean-up of `total` things in the background, unless one is
+    /// going on already or any of these drives is being scanned.
+    pub fn start_cleaning(
+        self: &Arc<Self>,
+        total: usize,
+        drives: &[Volume],
+        run: impl FnOnce(&Store) + Send + 'static,
+    ) -> Result<(), String> {
+        let idle = |v: &Volume| matches!(self.drive(&v.id).work, Work::Idle);
+        if !drives.iter().all(idle) {
             return Err("Wait for the scan to finish first.".into());
         }
         {
@@ -610,16 +611,13 @@ impl Store {
             }
             *c = Cleaning {
                 running: true,
-                total: jobs.len(),
+                total,
                 ..Default::default()
             };
         }
-        // Whatever was offered is used up, so nothing can be sent twice.
-        offers.1.clear();
-        drop(offers);
         let store = self.clone();
         std::thread::spawn(move || {
-            let run = std::panic::AssertUnwindSafe(|| store.clean_all(jobs));
+            let run = std::panic::AssertUnwindSafe(|| run(&store));
             if std::panic::catch_unwind(run).is_err() {
                 store.report(|c| {
                     c.left.push(Left {
@@ -632,6 +630,23 @@ impl Store {
             }
             store.report(|c| c.running = false);
         });
+        Ok(())
+    }
+
+    /// Moves the chosen suggestions to the Recycle Bin, one at a time.
+    pub fn clean(self: &Arc<Self>, list: u64, chosen: &[usize]) -> Result<(), String> {
+        let mut offers = self.offers.lock().unwrap_or_else(|e| e.into_inner());
+        let jobs: Vec<Offer> = chosen
+            .iter()
+            .filter_map(|&n| offers.1.get(n).cloned())
+            .collect();
+        if offers.0 != list || jobs.is_empty() || jobs.len() != chosen.len() {
+            return Err("The list has changed. Check it and try again.".into());
+        }
+        let drives: Vec<Volume> = jobs.iter().map(|j| j.0.clone()).collect();
+        self.start_cleaning(jobs.len(), &drives, |store| store.clean_all(jobs))?;
+        // Whatever was offered is used up, so nothing can be sent twice.
+        offers.1.clear();
         Ok(())
     }
 
@@ -654,7 +669,7 @@ impl Store {
                 (Ok(bin), Ok(targets)) => {
                     let (gone, stuck) = self.move_all(bin, &v, &c, &targets);
                     if !gone.is_empty() {
-                        self.forget(&v, &c, gone);
+                        self.forget(&v, gone);
                         touched.insert(v.id.clone());
                         self.report(|p| p.count += 1);
                     }
@@ -668,8 +683,12 @@ impl Store {
             }
             self.report(|p| p.done += 1);
         }
-        // Keep the saved scans in step, so the map is right after a restart.
-        for id in &touched {
+        self.save_scans(touched.iter());
+    }
+
+    /// Keeps the saved scans in step, so the map is right after a restart.
+    pub fn save_scans<'a>(&self, ids: impl Iterator<Item = &'a String>) {
+        for id in ids {
             if let Some(s) = self.drive(id).full {
                 let _ = index::save(&self.index_file(id), &s.info, &s.tree);
             }
@@ -712,6 +731,7 @@ impl Store {
                             title: c.title.clone(),
                             place: path.clone(),
                             in_bin,
+                            copy: false,
                         })
                     });
                     self.report(|p| p.moved += bytes);
@@ -725,23 +745,22 @@ impl Store {
     }
 
     /// Moves what was just recycled from its old place in the scan to the bin.
-    fn forget(&self, v: &Volume, c: &Candidate, gone: Vec<(String, u64)>) {
+    pub fn forget(&self, v: &Volume, gone: Vec<(String, u64)>) {
         self.edit(&v.id, |d| {
             d.change(&v.root, &self.left_out(), |tree, trail| {
-                let Some(top) = clean::lookup(tree, &v.root, &c.path) else {
-                    return;
-                };
                 let bytes = gone.iter().map(|g| g.1).sum();
                 let (mut dirs, mut files) = (Vec::new(), Vec::new());
                 for (path, bytes) in gone {
-                    match clean::lookup(tree, &v.root, &path) {
-                        Some(id) => dirs.push(id),
-                        None => files.push((path[c.path.len() + 1..].to_string(), bytes)),
+                    if let Some(id) = clean::lookup(tree, &v.root, &path) {
+                        dirs.push(id);
+                    } else if let Some((up, name)) = clean::split(&path) {
+                        let up = clean::lookup(tree, &v.root, up);
+                        files.extend(up.map(|id| (id, name.to_string(), bytes)));
                     }
                 }
                 tree.forget(&dirs);
                 if !files.is_empty() {
-                    tree.forget_files(top, &files);
+                    tree.forget_loose(&files);
                 }
                 if let Some(bin) = clean::lookup(tree, &v.root, &bin_folder(&v.root)) {
                     let recount = tree.credit(bin, bytes);
@@ -753,24 +772,31 @@ impl Store {
         });
     }
 
-    fn keep_moved(&self, f: impl FnOnce(&mut Vec<Moved>)) {
+    pub fn keep_moved(&self, f: impl FnOnce(&mut Vec<Moved>)) {
         let mut all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut all);
         // Without this file the Recycle Bin itself can still put things back.
         let _ = save_json(&self.data, MOVED, &*all);
     }
 
-    /// How many things cleared here are still in the Recycle Bin of this drive.
-    pub fn undoable(&self, root: &str) -> usize {
+    /// How many things cleared here are still in the Recycle Bin of this drive,
+    /// or only the copies among them.
+    pub fn undoable(&self, root: &str, copies: bool) -> usize {
         let all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
         all.iter()
-            .filter(|m| m.drive == root && std::path::Path::new(&m.in_bin).exists())
+            .filter(|m| m.drive == root && (m.copy || !copies))
+            .filter(|m| std::path::Path::new(&m.in_bin).exists())
             .count()
     }
 
-    /// Puts everything that was cleared on these drives back where it was.
-    /// Returns how many things are back, and what stayed in the Recycle Bin.
-    pub fn put_back(self: &Arc<Self>, roots: &[String]) -> Result<(usize, Vec<Left>), String> {
+    /// Puts everything that was cleared on these drives back where it was, or
+    /// only the copies among it. Returns how many things are back, and what
+    /// stayed in the Recycle Bin.
+    pub fn put_back(
+        self: &Arc<Self>,
+        roots: &[String],
+        copies: bool,
+    ) -> Result<(usize, Vec<Left>), String> {
         if self.progress().running {
             return Err("Wait for the clean-up to finish first.".into());
         }
@@ -779,10 +805,14 @@ impl Store {
         self.keep_moved(|all| {
             let (take, keep) = std::mem::take(all)
                 .into_iter()
-                .partition(|m: &Moved| roots.contains(&m.drive));
+                .partition(|m: &Moved| roots.contains(&m.drive) && (m.copy || !copies));
             (mine, *all) = (take, keep);
         });
+        let mut touched: Vec<String> = Vec::new();
         for m in mine {
+            if !touched.contains(&m.drive) {
+                touched.push(m.drive.clone());
+            }
             match recycle::put_back(&m.in_bin, &m.place) {
                 Ok(()) => back += 1,
                 Err(why) => left.push(Left {
@@ -792,7 +822,7 @@ impl Store {
                 }),
             }
         }
-        self.scan(roots, How::QuickOnly);
+        self.scan(&touched, How::QuickOnly);
         Ok((back, left))
     }
 

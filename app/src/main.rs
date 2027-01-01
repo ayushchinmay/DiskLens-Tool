@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! The DiskLens window. It can change a drive in two ways only, both started
 //! and confirmed by the user: moving offered items to the Recycle Bin, and
-//! emptying the bin. The window names an offer by number, never by path.
+//! emptying the bin. The window names an offer by number, never by path. That
+//! goes for files with a copy too.
 
+mod copies;
 mod facts;
 mod fast;
 mod files;
@@ -75,8 +77,12 @@ fn cleaning(store: Shared) -> store::Cleaning {
 }
 
 #[tauri::command(async)]
-fn put_back(store: Shared, roots: Vec<String>) -> Result<(usize, Vec<store::Left>), String> {
-    store.inner().put_back(&roots)
+fn put_back(
+    store: Shared,
+    roots: Vec<String>,
+    copies: bool,
+) -> Result<(usize, Vec<store::Left>), String> {
+    store.inner().put_back(&roots, copies)
 }
 
 #[tauri::command]
@@ -116,9 +122,26 @@ fn files(store: Shared, root: &str, text: &str, only: &str) -> files::FilesView 
     files::files(&store, root, text, only)
 }
 
+/// Starts comparing files, which takes a while. [`copies`] says how it goes.
 #[tauri::command(async)]
-fn copies(store: Shared, root: &str) -> files::CopiesView {
-    files::copies(&store, root)
+fn find_copies(store: Shared) -> Result<(), String> {
+    copies::find(store.inner())
+}
+
+#[tauri::command]
+fn stop_copies(store: Shared) {
+    copies::stop(&store);
+}
+
+#[tauri::command(async)]
+fn copies(store: Shared, root: &str, text: &str, most: usize) -> copies::CopiesView {
+    copies::view(&store, root, text, most)
+}
+
+/// Moves copies to the Recycle Bin. Each is a set and a file in it, by number.
+#[tauri::command(async)]
+fn clear_copies(store: Shared, check: u64, chosen: Vec<(usize, usize)>) -> Result<(), String> {
+    copies::clear(store.inner(), check, &chosen)
 }
 
 /// What one folder or file is, and which app it belongs to.
@@ -322,7 +345,10 @@ fn main() {
         arrived,
         past,
         files,
+        find_copies,
+        stop_copies,
         copies,
+        clear_copies,
         about,
         answer,
         settings,

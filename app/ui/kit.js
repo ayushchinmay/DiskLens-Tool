@@ -40,6 +40,8 @@ export function ago(seconds) {
 }
 
 export const rootOf = (path) => path.slice(0, 2) + '\\';
+export const upOf = (p) => { const u = p.slice(0, p.lastIndexOf('\\')); return u.length < 3 ? `${u}\\` : u; };
+export const leaf = (p) => p.split('\\').at(-1);
 export const span = (days) => (days >= 730 ? plural(Math.floor(days / 365), 'year') : days >= 60 ? plural(Math.floor(days / 30), 'month') : plural(days, 'day'));
 export const words = (list) => (list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list[0]);
 

@@ -424,6 +424,122 @@ pub fn is_link(path: &[u16]) -> Option<bool> {
     }
 }
 
+/// Puts this thread last in line for everything, the disk too. Only for threads
+/// that end with their work.
+pub fn stay_in_background() {
+    use windows_sys::Win32::System::Threading::*;
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+}
+
+/// Whether reading a file with these attributes would download it first.
+pub fn is_online_only(attributes: u32) -> bool {
+    const AWAY: u32 = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    attributes & AWAY != 0
+}
+
+/// What one file says about itself, without reading what is in it.
+#[derive(Clone, Copy, Debug)]
+pub struct Looked {
+    pub attributes: u32,
+    reparse_tag: u32,
+    /// Number of the drive it is on. With `id`, this tells files apart.
+    pub volume: u32,
+    pub id: u64,
+    /// How many names it has. More than one means hard links.
+    pub names: u32,
+    pub length: u64,
+    pub modified: i64,
+    /// Where Windows' change log last mentions it, or zero without a log. Dates
+    /// can be set to anything. This moves on with every change.
+    pub logged: i64,
+}
+
+impl Looked {
+    /// The same as [`RawEntry::is_link`].
+    pub fn is_link(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && self.reparse_tag & NAME_SURROGATE != 0
+    }
+}
+
+/// Looks at a file itself, never at what it points to. Downloads nothing.
+pub fn look(path: &[u16]) -> Result<Looked, OpenError> {
+    let p = verbatim(path);
+    unsafe {
+        let h = CreateFileW(
+            p.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+            null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return Err(OpenError::from_win32(GetLastError()));
+        }
+        let h = Handle(h);
+        look_at(h.0).ok_or_else(|| OpenError::from_win32(GetLastError()))
+    }
+}
+
+/// The same for an open file.
+pub(crate) fn look_at(file: HANDLE) -> Option<Looked> {
+    unsafe {
+        let mut i: BY_HANDLE_FILE_INFORMATION = zeroed();
+        if GetFileInformationByHandle(file, &mut i) == 0 {
+            return None;
+        }
+        // Not dropped, because the file is the caller's.
+        let h = std::mem::ManuallyDrop::new(Handle(file));
+        let mut basic: FILE_BASIC_INFO = zeroed();
+        info(&h, FileBasicInfo, &mut basic)?;
+        let mut tag: FILE_ATTRIBUTE_TAG_INFO = zeroed();
+        if i.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            info(&h, FileAttributeTagInfo, &mut tag)?;
+        }
+        let join = |high: u32, low: u32| (high as u64) << 32 | low as u64;
+        Some(Looked {
+            attributes: i.dwFileAttributes,
+            reparse_tag: tag.ReparseTag,
+            volume: i.dwVolumeSerialNumber,
+            id: join(i.nFileIndexHigh, i.nFileIndexLow),
+            names: i.nNumberOfLinks,
+            length: join(i.nFileSizeHigh, i.nFileSizeLow),
+            modified: basic.LastWriteTime,
+            logged: last_logged(&h).unwrap_or(0),
+        })
+    }
+}
+
+/// The place in the change log that the file itself notes. Needs no admin.
+fn last_logged(h: &Handle) -> Option<i64> {
+    use windows_sys::Win32::System::Ioctl::{FSCTL_READ_FILE_USN_DATA, USN_RECORD_V2};
+    // Room for the record and the longest name.
+    let mut buf = [0u64; 128];
+    let mut got = 0;
+    unsafe {
+        let ok = windows_sys::Win32::System::IO::DeviceIoControl(
+            h.0,
+            FSCTL_READ_FILE_USN_DATA,
+            null(),
+            0,
+            buf.as_mut_ptr() as *mut c_void,
+            size_of_val(&buf) as u32,
+            &mut got,
+            null_mut(),
+        );
+        if ok == 0 || (got as usize) < size_of::<USN_RECORD_V2>() {
+            return None;
+        }
+        // SAFETY: long enough, 8-byte aligned, and version 2 unless asked.
+        let record = &*(buf.as_ptr() as *const USN_RECORD_V2);
+        (record.MajorVersion == 2).then_some(record.Usn)
+    }
+}
+
 /// When Windows last started, in Windows file time. No program can have held
 /// a file open since before then.
 pub fn started() -> i64 {
