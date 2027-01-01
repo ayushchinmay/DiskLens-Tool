@@ -69,7 +69,7 @@ svg { width: 16px; height: 16px; flex: none; }
 .drive {
   position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 11px;
   padding: 11px 12px; text-align: left; border-radius: 16px; background: var(--card); box-shadow: var(--shadow);
-  transition: transform .16s, background-color .16s;
+  transition: transform .16s;
 }
 .drive:hover { transform: translateY(-2px); }
 .drive[aria-current="true"] { background: var(--strong); color: var(--on-strong); }
