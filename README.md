@@ -37,9 +37,6 @@ DiskLens Tool answers the questions people really have:
 - **Can I delete it?** In plain words, with what you would notice afterwards.
 - **Where did those 20 GB go since last week?** With a graph, and the folders behind it.
 
-> [!NOTE]
-> **Inspired by [Blood](https://blood-lang.org).** This project began as a search for something useful to build with Blood, the programming language created by [Kit Langton](https://github.com/kitlangton). Thank you, Kit, for the spark. Blood's Windows support is still experimental, so the app itself is written in Rust.
-
 ## Features
 
 | | |
@@ -263,7 +260,6 @@ Run the tests with `cargo test`. They only touch folders they make themselves.
 
 ## Credits
 
-- [Blood](https://github.com/anomalyco/blood) by [Kit Langton](https://github.com/kitlangton) and its contributors, where this project began
 - [Tauri](https://tauri.app), [rusqlite](https://github.com/rusqlite/rusqlite) and [windows-rs](https://github.com/microsoft/windows-rs), which it is built on
 - [WizTree](https://diskanalyzer.com) and [WinDirStat](https://github.com/windirstat/windirstat), which showed how useful a disk map can be
 
