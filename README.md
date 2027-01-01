@@ -15,7 +15,7 @@ A free, open-source disk space app for Windows, made for everyone and not only f
 
 <a href="https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe"><img src="docs/images/install.svg" alt="Install for Windows" width="270"></a>
 
-<sub>Latest release · Windows 10 and 11 · 12 MB · [What's new and checksum](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest)</sub>
+<sub>Latest release · Windows 10 and 11 · 13 MB · [What's new and checksum](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest)</sub>
 
 [Features](#features) · [Take a look](#take-a-look) · [Get started](#get-started) · [How to](#how-to) · [Is it safe?](#is-it-safe) · [Troubleshooting](#troubleshooting)
 
@@ -66,6 +66,15 @@ One page, from safest to most careful. Each group says what you might notice aft
 
 <img src="docs/images/free-up-space.png" alt="The Free up space page with temporary files, saved copies of websites and game graphics cache ticked">
 
+### Age
+
+Press **Age** on the map to see what is new and what is old. New things glow, old things fade. A folder takes the age that most of its contents have.
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/age-light.png">
+  <img src="docs/images/age-dark.png" alt="The map as rings, coloured by age: a folder of videos from this week stands out among older folders">
+</picture>
+
 ### What changed
 
 Lost 20 GB overnight? Click a bar in the graph to see what arrived that day, or compare with last week to see which folders grew.
@@ -80,7 +89,7 @@ The program, its settings, its cache and your own files, added up for each app. 
 
 ### Files
 
-What kinds of files fill a drive, and the biggest ones first.
+What kinds of files fill a drive, and the biggest ones first. **Copies** finds the files you have twice.
 
 <img src="docs/images/files.png" alt="The Files page: space by type of file, next to the biggest files">
 
@@ -88,7 +97,7 @@ What kinds of files fill a drive, and the biggest ones first.
 
 <a href="https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe"><img src="docs/images/install.svg" alt="Install for Windows" width="270"></a>
 
-The button downloads `DiskLens-Tool.exe` from the [latest release](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest), for 64-bit Windows 10 or 11. It is one file of about 12 MB that runs as it is, with no setup to click through.
+The button downloads `DiskLens-Tool.exe` from the [latest release](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest), for 64-bit Windows 10 or 11. It is one file of about 13 MB that runs as it is, with no setup to click through.
 
 1. Save the file wherever you like, and open it.
 2. Press **Scan all drives**. Scanning only looks. It never changes your files.
