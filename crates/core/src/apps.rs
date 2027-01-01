@@ -408,7 +408,8 @@ impl Book<'_> {
                 }
             }
         }
-        if let Some(models) = self.places.settings.get("OLLAMA_MODELS").cloned() {
+        let models = self.places.settings.get("OLLAMA_MODELS");
+        if let Some(models) = models.and_then(|m| self.sane(m)) {
             let n = self.owner("Ollama", "", Kind::Tool);
             self.put(models, n, Role::Data, How::Recorded);
         }
@@ -472,7 +473,7 @@ impl Book<'_> {
         };
         let leaf = folder_keys(path.rsplit('\\').next().unwrap_or(""));
         let fits = |o: usize| leaf.iter().any(|k| self.owners[o].keys.contains(k));
-        let id = path.to_lowercase();
+        let id = found.path.to_lowercase();
         let better = match self.spots.get(&id) {
             None => true,
             Some(old) if old.owner == owner => how > old.how,

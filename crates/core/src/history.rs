@@ -38,6 +38,12 @@ fn apart(age: i64) -> i64 {
     }
 }
 
+/// Whether the file itself is broken, so that trying again won't help.
+pub fn is_damaged(e: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(e.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
+}
+
 impl History {
     pub fn open(path: &Path) -> Result<Self> {
         let c = Connection::open(path)?;
@@ -191,19 +197,5 @@ impl History {
             )?
             .query_map([snapshot], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))?
             .collect()
-    }
-
-    /// Size of one folder in a snapshot, or `None` if it was absent or small.
-    pub fn size(&self, snapshot: i64, path: &str) -> Result<Option<u64>> {
-        use rusqlite::OptionalExtension;
-        self.0
-            .query_row(
-                "SELECT s.bytes FROM size s JOIN folder f ON f.id = s.folder
-                 WHERE s.snapshot = ?1 AND f.path = ?2",
-                params![snapshot, path],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map(|b| b.map(|b| b as u64))
     }
 }

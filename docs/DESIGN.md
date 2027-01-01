@@ -58,8 +58,9 @@ Every rating shows the rule behind it. Age or size alone never makes something S
 A folder only counts as code junk when all of these hold:
 
 - The matching project file sits beside it, such as `package.json` or `Cargo.toml`.
-- In a Git project, Git ignores the folder and tracks nothing inside it.
-- Nothing in it is in use.
+- What is inside looks like what the tool makes. A Python folder with a script of your own beside `Lib` and `Scripts` does not count, and neither does an `obj` folder full of 3D models.
+- Git keeps nothing of it, and there is no other Git project inside. Both are checked again on the disk just before anything moves.
+- No program is running from it.
 
 Rules for what is offered:
 
@@ -67,9 +68,11 @@ Rules for what is offered:
 - **Nobody gets signed out.** A cache that holds cookies, saved sign-ins or page storage is not offered. Steam keeps them in its web cache, so only the plain cache folders inside it are listed. This is checked again just before anything moves.
 - **Nothing installed.** Packages that pip or npm installed are never offered, only the downloads they kept.
 - **Not if the maker says no.** uv asks people not to delete its cache by hand. Playwright's folders and the Hugging Face cache hold things in use. None of them are offered.
-- **Not while the app is open.**
+- **Not while the app is open.** And not while a program runs from inside the folder. Windows would let the folder move, and the program would break later.
+- **A setting is not proof.** `PIP_CACHE_DIR` and the like can point at a folder with other things in it, so what is there has to look like that cache and nothing else.
+- **Only what really comes free is counted.** Tools such as pnpm and Bun link one file into many projects. If a file has another name outside the folder, clearing the folder frees nothing for it.
 - **Graphics caches go file by file.** The driver always has a few of these files open, so moving the whole folder never works. Files of the same name that belong together stay or go together. Measured on one PC: 14 tiny files of 824 kept back 5.3 GB.
-- **Nothing is promised that Windows would refuse.** Before a temporary item is offered, the app asks Windows whether this user may delete what is inside. If not, it is listed with its size as something for an administrator, and can't be ticked. Update leftovers of 3.9 GB were counted as safe before this.
+- **Nothing is promised that Windows would refuse.** Before a temporary item is offered, the app asks Windows whether this user may delete what is inside. If not, it is listed with its size under "Only for an administrator", and can't be ticked. Windows' own crash reports are there too. One on the test PC was 18 GB. Update leftovers of 3.9 GB were counted as safe before this.
 
 ## Removing things
 
@@ -77,8 +80,11 @@ Rules for what is offered:
 - The app shows "moved to the bin" and "actually freed" separately, because space only returns when the bin is emptied.
 - Just before removal it checks that the item is still the same one that was scanned.
 - It never follows shortcuts or junctions into another folder.
+- It leaves room in the bin. A full Recycle Bin silently deletes what was in it longest, so whatever would not fit beside the rest stays where it is.
+- It compares what Windows is about to take with what was meant. Windows drops a dot or space at the end of a name, and would take another file instead.
+- Closing the window lets the item that is being moved finish, and notes it down. The list for "Put back" only loses an entry once that thing is back, and it follows a drive that gets another letter.
 - "Put back" moves everything to where it was. It never replaces something that is there now. The list survives a restart and ends when the bin is emptied.
-- Emptying the bin has its own question, and is refused if the bin changed since it was shown.
+- Emptying the bin has its own question, and is refused if the number of items or their size changed since it was shown.
 
 ## Finding copies
 

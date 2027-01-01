@@ -232,6 +232,7 @@ div.whose .face img { width: 20px !important; height: 20px !important; }
 .pill.main { background: var(--strong); color: var(--on-strong); }
 .pill.danger { background: #c4282a; color: #fff; }
 
+.no-tick { flex: none; width: 18px; }
 input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; accent-color: var(--strong); }
 .tags { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 2px; font-size: 12px; }
 .tags em { display: flex; align-items: center; gap: 4px; font-style: normal; color: var(--ink-2); }
@@ -340,7 +341,9 @@ dialog .after { margin: 14px 0 0; }
 .spot { margin-left: 19px; border-radius: 13px; }
 .spot .item { width: 100%; padding: 6px 8px 6px 10px; border-radius: 13px; }
 .spot .item:hover { background: var(--hover); }
-.spot .item i { margin-left: 8px; font-style: normal; font-weight: 400; font-size: 12px; color: var(--ink-2); }
+.spot .item b { display: flex; align-items: baseline; }
+.spot .item b span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.spot .item i { flex: none; margin-left: 8px; font-style: normal; font-weight: 400; font-size: 12px; color: var(--ink-2); }
 .spot .tags { margin: -3px 40px 6px 10px; }
 .spot .about { padding: 4px 38px 14px 10px; }
 .about .quiet, .about li.quiet { color: var(--ink-2); font-size: 12px; }

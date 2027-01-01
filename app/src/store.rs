@@ -1,19 +1,19 @@
 //! Keeps every drive's latest scan in memory, and runs new scans.
 
 use crate::fast::{Fault, Helper};
-use crate::settings::{save_json, without, Settings};
+use crate::settings::{is_left_out, load_json, save_json, without, Settings};
 use disklens_core::apps::Answers;
 use disklens_core::clean::{self, Candidate};
-use disklens_core::history::{History, WORTH_NOTING};
+use disklens_core::history::{is_damaged, History, WORTH_NOTING};
 use disklens_core::index::{self, ScanInfo};
 use disklens_core::journal::{Journal, Trail};
 use disklens_core::places::{within, Places};
 use disklens_core::recycle;
 use disklens_core::{list_volumes, refresh, scan, volume, win};
 use disklens_core::{Progress, RefreshError, ScanError, Tree, Volume};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -50,6 +50,8 @@ pub struct Drive {
     /// What changed since then. With it, a refresh can replace a full scan.
     pub trail: Option<Arc<Trail>>,
     pub work: Work,
+    /// Another number whenever `scanned` changes.
+    pub edition: u64,
     /// Something the user should know about the last attempt. Anything after
     /// a line break is a reason for those who want one.
     pub problem: Option<String>,
@@ -82,15 +84,42 @@ pub struct Cleaning {
 }
 
 /// Something in the Recycle Bin that came from here.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Moved {
+    /// The letter it had, such as `C:\`.
     pub drive: String,
+    /// The drive itself, since letters can change. Empty from older versions.
+    #[serde(default)]
+    pub volume: String,
     pub title: String,
     pub place: String,
     pub in_bin: String,
     /// Cleared on the Files page, because there is another one like it.
     #[serde(default)]
     pub copy: bool,
+}
+
+impl Moved {
+    fn is_on(&self, root: &str, id: &str) -> bool {
+        if self.volume.is_empty() || id.is_empty() {
+            self.drive == root
+        } else {
+            self.volume == id
+        }
+    }
+
+    /// Where it is in the bin, and where it was, with the letter of today.
+    fn paths(&self, root: &str) -> (String, String) {
+        let now = |path: &str| match path.strip_prefix(self.drive.as_str()) {
+            Some(rest) => format!("{root}{rest}"),
+            None => path.to_string(),
+        };
+        (now(&self.in_bin), now(&self.place))
+    }
+
+    fn is_there(&self, root: &str) -> bool {
+        std::path::Path::new(&self.paths(root).0).exists()
+    }
 }
 
 /// Something that stayed where it was, and why.
@@ -106,6 +135,8 @@ impl Drive {
     /// `left_out` must be read while the drives are locked, or a change in
     /// Settings at the same moment could be missed.
     fn set(&mut self, full: Arc<Scanned>, root: &str, left_out: &[String]) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.edition = NEXT.fetch_add(1, Relaxed);
         self.scanned = Some(without(&full, root, left_out));
         self.full = Some(full);
     }
@@ -135,6 +166,11 @@ pub struct Store {
     /// The first number names the list, so an older list can't be used.
     offers: Mutex<(u64, Vec<Offer>)>,
     cleaning: Mutex<Cleaning>,
+    /// Something is being moved, put back or deleted. One at a time, and no
+    /// scan begins meanwhile.
+    busy: Arc<AtomicBool>,
+    /// The window is gone, so whatever is going on should come to an end.
+    closing: AtomicBool,
     /// What was moved to the Recycle Bin and can be put back, until the bin is
     /// emptied. Kept between starts.
     moved: Mutex<Vec<Moved>>,
@@ -151,6 +187,15 @@ pub struct Store {
     disks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
+/// Lets the next one begin when it is dropped.
+struct Turn(Arc<AtomicBool>);
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.0.store(false, Relaxed);
+    }
+}
+
+const WAIT: &str = "Wait for the clean-up to finish first.";
 const ANSWERS: &str = "answers.json";
 const MOVED: &str = "moved.json";
 /// How far a file table on disk may be behind, in Windows file time: ten
@@ -161,16 +206,16 @@ const BEHIND: i64 = 10 * 60 * 10_000_000;
 const FOLLOW: Duration = Duration::from_secs(30);
 /// Every how many of those to save how far we got.
 const KEEP: u32 = 10;
+/// How long a clean-up gets to come to an end when the app closes.
+const FINISH: Duration = Duration::from_secs(10);
 
 impl Store {
     pub fn new(data: PathBuf) -> Self {
-        let read = std::fs::read(data.join(ANSWERS)).unwrap_or_default();
-        let moved = std::fs::read(data.join(MOVED)).unwrap_or_default();
         Store {
             settings: Mutex::new(Settings::load(&data)),
+            answers: Mutex::new(load_json(&data, ANSWERS)),
+            moved: Mutex::new(load_json(&data, MOVED)),
             data,
-            answers: Mutex::new(serde_json::from_slice(&read).unwrap_or_default()),
-            moved: Mutex::new(serde_json::from_slice(&moved).unwrap_or_default()),
             ..Default::default()
         }
     }
@@ -206,21 +251,74 @@ impl Store {
 
     /// The folder sizes kept from every scan.
     pub fn history(&self) -> Option<History> {
-        History::open(&self.data.join("history.db")).ok()
+        self.with_history(|_| Ok(())).ok().map(|h| h.0)
+    }
+
+    /// Opens the history and does something with it. If the file turns out to
+    /// be damaged, it is put aside and a new one begins.
+    fn with_history<T>(
+        &self,
+        run: impl Fn(&mut History) -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<(History, T)> {
+        let file = self.data.join("history.db");
+        let all = || {
+            let mut h = History::open(&file)?;
+            let done = run(&mut h)?;
+            Ok((h, done))
+        };
+        all().or_else(|e| {
+            if !is_damaged(&e) || std::fs::rename(&file, self.data.join("history.bad.db")).is_err()
+            {
+                return Err(e);
+            }
+            for more in ["history.db-wal", "history.db-shm"] {
+                let _ = std::fs::remove_file(self.data.join(more));
+            }
+            all()
+        })
     }
 
     /// Loads earlier scans in the background so the window opens at once, then
     /// brings them up to date where that is quick.
     pub fn load_saved(self: &Arc<Self>) {
+        self.load_new();
+        let store = self.clone();
+        std::thread::spawn(move || {
+            store.tidy_moved();
+            if let Some(h) = store.history() {
+                let _ = h.thin_notes(now());
+            }
+            store.note_used();
+            let mut n = 0u32;
+            loop {
+                n = n.wrapping_add(1);
+                std::thread::sleep(FOLLOW);
+                store.load_new();
+                store.follow();
+                store.note_used();
+                if n.is_multiple_of(KEEP) {
+                    store.save_trails();
+                }
+            }
+        });
+    }
+
+    /// Loads the saved scans of drives that were not connected before.
+    pub fn load_new(self: &Arc<Self>) {
         for v in list_volumes() {
             let file = self.index_file(&v.id);
-            if !file.exists() {
-                continue;
+            {
+                let mut drives = self.lock();
+                if drives.contains_key(&v.id) || !file.exists() {
+                    continue;
+                }
+                drives.entry(v.id.clone()).or_default().work = Work::Loading;
             }
-            self.edit(&v.id, |d| d.work = Work::Loading);
             let store = self.clone();
             std::thread::spawn(move || {
-                let got = index::load(&file).map(|(info, tree)| {
+                let got = index::load(&file).map(|(info, mut tree)| {
+                    // The drive can have another letter since.
+                    tree.root = win::wide(&v.root);
                     let trail = index::load_trail(&store.trail_file(&v.id), info.mark)
                         .and_then(|t| caught_up(t, &v.root));
                     let left_out = 0;
@@ -251,36 +349,38 @@ impl Store {
                 }
             });
         }
-        let store = self.clone();
-        std::thread::spawn(move || {
-            if let Some(h) = store.history() {
-                let _ = h.thin_notes(now());
-            }
-            store.note_used();
-            let mut n = 0u32;
-            loop {
-                n = n.wrapping_add(1);
-                std::thread::sleep(FOLLOW);
-                store.follow();
-                store.note_used();
-                if n.is_multiple_of(KEEP) {
-                    store.save_trails();
-                }
-            }
-        });
+    }
+
+    /// Forgets what is no longer in the Recycle Bin, because it was emptied
+    /// some other way. What is on a drive that isn't connected stays.
+    fn tidy_moved(&self) {
+        let here = list_volumes();
+        let gone = |m: &Moved| {
+            let on = here.iter().find(|v| m.is_on(&v.root, &v.id));
+            on.is_some_and(|v| !m.is_there(&v.root))
+        };
+        let all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
+        let some = all.iter().any(gone);
+        drop(all);
+        if some {
+            let _ = self.keep_moved(|all| all.retain(|m| !gone(m)));
+        }
     }
 
     /// Notes what changed on every drive since the last look, so that a
     /// refresh still works after Windows' own log has moved on.
     fn follow(&self) {
         for v in list_volumes() {
-            // Short enough to hold the lock: a few thousand entries at most.
+            let d = self.drive(&v.id);
+            let (Work::Idle, Some(old)) = (&d.work, d.trail) else {
+                continue;
+            };
+            // Read without the lock, so that the window never waits for a disk.
+            let new = caught_up((*old).clone(), &v.root).map(Arc::new);
             self.edit(&v.id, |d| {
-                if matches!(d.work, Work::Idle) {
-                    if let Some(t) = d.trail.take() {
-                        let t = Arc::try_unwrap(t).unwrap_or_else(|t| (*t).clone());
-                        d.trail = caught_up(t, &v.root).map(Arc::new);
-                    }
+                let same = d.trail.as_ref().is_some_and(|t| Arc::ptr_eq(t, &old));
+                if same && matches!(d.work, Work::Idle) {
+                    d.trail = new;
                 }
             });
         }
@@ -324,8 +424,15 @@ impl Store {
         }
     }
 
-    /// Call when the app closes: the next start can carry on from here.
+    /// Call when the app closes: the next start can carry on from here. Lets a
+    /// clean-up finish what it is moving and note it down.
     pub fn close(&self) {
+        self.closing.store(true, Relaxed);
+        self.stop_cleaning();
+        let start = Instant::now();
+        while self.busy.load(Relaxed) && start.elapsed() < FINISH {
+            std::thread::sleep(Duration::from_millis(30));
+        }
         self.follow();
         self.note_used();
         self.save_trails();
@@ -335,7 +442,7 @@ impl Store {
         for (v, progress) in self.take_up(roots, |_| true) {
             let store = self.clone();
             std::thread::spawn(move || {
-                store.in_turn(&v, || store.scan_one(&v, &progress, how));
+                store.in_turn(&v, &progress, || store.scan_one(&v, &progress, how));
             });
         }
     }
@@ -358,19 +465,36 @@ impl Store {
     }
 
     /// Runs a scan once no other uses the same disk, and notes how it went.
-    fn in_turn(&self, v: &Volume, run: impl FnOnce() -> Option<String>) {
+    fn in_turn(&self, v: &Volume, progress: &Progress, run: impl FnOnce() -> Option<String>) {
+        let problem = self.on_disk(v, progress, run).unwrap_or_else(Some);
+        self.finish(v, problem);
+    }
+
+    fn finish(&self, v: &Volume, problem: Option<String>) {
+        self.edit(&v.id, |d| {
+            d.work = Work::Idle;
+            d.problem = problem;
+        });
+    }
+
+    /// Waits for other scans of the same disk, and for anything being moved.
+    fn on_disk<T>(
+        &self,
+        v: &Volume,
+        progress: &Progress,
+        run: impl FnOnce() -> T,
+    ) -> Result<T, String> {
         let disk = {
             let key = v.disk.map_or_else(|| v.id.clone(), |n| n.to_string());
             let mut disks = self.disks.lock().unwrap_or_else(|e| e.into_inner());
             disks.entry(key).or_default().clone()
         };
         let _turn = disk.lock().unwrap_or_else(|e| e.into_inner());
-        let problem = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-            .unwrap_or_else(|_| Some("The scan hit an unexpected error.".into()));
-        self.edit(&v.id, |d| {
-            d.work = Work::Idle;
-            d.problem = problem;
-        });
+        while self.busy.load(Relaxed) && !progress.cancel.load(Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .map_err(|_| "The scan hit an unexpected error.".into())
     }
 
     /// Scans these drives in full with a helper that Windows makes an
@@ -387,39 +511,53 @@ impl Store {
         std::thread::spawn(move || {
             let helper = Helper::start(owner);
             for (v, progress) in mine {
-                store.in_turn(&v, || match &helper {
+                let got = store.on_disk(&v, &progress, || match &helper {
                     Ok(h) => store.scan_with(h, &v, &progress),
                     // They said no, which is an answer and not a problem.
-                    Err(Fault::Refused | Fault::Cancelled) => None,
-                    Err(Fault::Failed(why)) => store.slowly(&v, &progress, why),
+                    Err(Fault::Refused | Fault::Cancelled) => Ok(None),
+                    Err(Fault::Failed(why)) => Err(why.clone()),
                 });
+                match got {
+                    Ok(Ok(problem)) => store.finish(&v, problem),
+                    Err(problem) => store.finish(&v, Some(problem)),
+                    // On its own, so that the next drive needn't wait for it.
+                    Ok(Err(why)) => {
+                        store.edit(&v.id, |d| d.work = Work::Waiting(progress.clone()));
+                        let store = store.clone();
+                        std::thread::spawn(move || {
+                            store.in_turn(&v, &progress, || store.slowly(&v, &progress, &why));
+                        });
+                    }
+                }
             }
         });
     }
 
-    fn scan_with(&self, helper: &Helper, v: &Volume, progress: &Arc<Progress>) -> Option<String> {
+    /// Returns anything worth telling, or why it has to be done the slow way.
+    fn scan_with(
+        &self,
+        helper: &Helper,
+        v: &Volume,
+        progress: &Arc<Progress>,
+    ) -> Result<Option<String>, String> {
         if progress.cancel.load(Relaxed) {
-            return None;
+            return Ok(None);
         }
         let (start, moment) = (Instant::now(), win::now());
         self.edit(&v.id, |d| d.work = Work::Scanning(progress.clone()));
         let tree = match helper.read(&v.root, progress) {
             Ok(t) => t,
-            Err(Fault::Failed(why)) => return self.slowly(v, progress, &why),
-            Err(_) => return None,
+            Err(Fault::Failed(why)) => return Err(why),
+            Err(_) => return Ok(None),
         };
         // The table on the disk can be a little behind. What changed lately is
         // read again the normal way, which takes a moment.
         let trail = Journal::open(&v.root).and_then(|log| Trail::since(&log, moment - BEHIND).ok());
-        let Some(trail) = trail else {
-            return self.slowly(v, progress, "Windows has no list of recent changes.");
-        };
+        let trail = trail.ok_or("Windows has no list of recent changes.")?;
         // The counts so far stand for the whole drive.
         let rest = Progress::default();
-        match refresh(&tree, &trail, &v.scan_options(), &rest) {
-            Ok(t) => self.keep(v, t, None, start),
-            Err(e) => self.slowly(v, progress, &e.to_string()),
-        }
+        let tree = refresh(&tree, &trail, &v.scan_options(), &rest).map_err(|e| e.to_string())?;
+        Ok(self.keep(v, tree, None, start))
     }
 
     /// Falls back to the normal scan, and says so once that is done.
@@ -439,7 +577,9 @@ impl Store {
         let options = v.scan_options();
         let have = self.drive(&v.id);
         let mut quick = None;
-        if let (Some(old), Some(trail), true) = (&have.full, &have.trail, how != How::Full) {
+        let same_letter = |s: &&Arc<Scanned>| s.tree.root == win::wide(&v.root);
+        let full = have.full.as_ref().filter(same_letter);
+        if let (Some(old), Some(trail), true) = (full, &have.trail, how != How::Full) {
             self.edit(&v.id, |d| d.work = Work::Refreshing(progress.clone()));
             match refresh(&old.tree, trail, &options, progress) {
                 Ok(tree) => quick = Some((tree, old.info.full_at)),
@@ -503,11 +643,11 @@ impl Store {
         });
 
         let saved = index::save(&self.index_file(&v.id), &done.info, &done.tree);
-        if let Some(t) = trail {
+        if let (Some(t), true) = (trail, saved.is_ok()) {
             // Without it the next start needs a full scan, and nothing worse.
             let _ = index::save_trail(&self.trail_file(&v.id), done.info.mark, &t);
         }
-        let kept = History::open(&self.data.join("history.db")).and_then(|mut h| {
+        let kept = self.with_history(|h| {
             h.record(&done.info, &done.tree)?;
             h.thin(&done.info.volume_id, scanned_at)
         });
@@ -599,6 +739,13 @@ impl Store {
         f(&mut self.cleaning.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
+    fn turn(&self) -> Result<Turn, String> {
+        match self.busy.swap(true, Relaxed) {
+            true => Err(WAIT.into()),
+            false => Ok(Turn(self.busy.clone())),
+        }
+    }
+
     /// Runs a clean-up of `total` things in the background, unless one is
     /// going on already or any of these drives is being scanned.
     pub fn start_cleaning(
@@ -607,38 +754,48 @@ impl Store {
         drives: &[Volume],
         run: impl FnOnce(&Store) + Send + 'static,
     ) -> Result<(), String> {
+        let turn = self.turn()?;
         let idle = |v: &Volume| matches!(self.drive(&v.id).work, Work::Idle);
         if !drives.iter().all(idle) {
             return Err("Wait for the scan to finish first.".into());
         }
-        {
-            let mut c = self.cleaning.lock().unwrap_or_else(|e| e.into_inner());
-            if c.running {
-                return Err("A clean-up is already running.".into());
-            }
+        self.report(|c| {
             *c = Cleaning {
                 running: true,
                 total,
                 ..Default::default()
-            };
-        }
+            }
+        });
         let store = self.clone();
         std::thread::spawn(move || {
             let run = std::panic::AssertUnwindSafe(|| run(&store));
             if std::panic::catch_unwind(run).is_err() {
-                store.report(|c| {
-                    c.left.push(Left {
-                        title: "The clean-up stopped early".into(),
-                        path: String::new(),
-                        why: "An unexpected error. Anything already moved is in the Recycle Bin."
-                            .into(),
-                        bytes: 0,
-                    })
-                });
+                store.stayed(
+                    "The clean-up stopped early",
+                    "An unexpected error. Anything already moved is in the Recycle Bin.",
+                );
             }
+            if let Err(why) = store.keep_moved(|_| {}) {
+                store.stayed(
+                    "The list for putting things back",
+                    &format!("{why}. After you close DiskLens Tool, use the Recycle Bin itself."),
+                );
+            }
+            drop(turn);
             store.report(|c| c.running = false);
         });
         Ok(())
+    }
+
+    fn stayed(&self, title: &str, why: &str) {
+        self.report(|c| {
+            c.left.push(Left {
+                title: title.into(),
+                path: String::new(),
+                why: why.into(),
+                bytes: 0,
+            })
+        });
     }
 
     /// Moves the chosen suggestions to the Recycle Bin, one at a time.
@@ -723,9 +880,10 @@ impl Store {
         targets: &[String],
     ) -> (Vec<(String, u64)>, BTreeMap<String, (usize, u64)>) {
         let scanned = self.drive(&v.id).scanned;
-        let whole = scanned
-            .as_ref()
-            .and_then(|s| clean::lookup(&s.tree, &v.root, &c.path).map(|id| (s, id)));
+        let inside = scanned.as_ref().and_then(|s| {
+            let id = clean::lookup(&s.tree, &v.root, &c.path)?;
+            Some(clean::Inside::of(&s.tree, id))
+        });
         let (mut gone, mut stuck) = (Vec::new(), BTreeMap::<_, (usize, u64)>::new());
         // A cache can be hundreds of files. Saving the list after each one
         // would take longer than moving them.
@@ -738,22 +896,23 @@ impl Store {
                 let now = format!("{}, {} of {}", c.title, n + 1, targets.len());
                 self.report(|p| p.now = now);
             }
-            let bytes = match whole {
+            let bytes = match &inside {
                 _ if *path == c.path => c.bytes,
-                Some((s, id)) => clean::size_of(&s.tree, id, path).0,
+                Some(i) => i.size(path).0,
                 None => 0,
             };
             match bin.recycle(path) {
                 Ok(in_bin) => {
                     let moved = Moved {
                         drive: v.root.clone(),
+                        volume: v.id.clone(),
                         title: c.title.clone(),
                         place: path.clone(),
                         in_bin,
                         copy: false,
                     };
                     let save = saved.elapsed().as_millis() > 300;
-                    self.change_moved(save, |all| all.push(moved));
+                    let _ = self.change_moved(save, |all| all.push(moved));
                     if save {
                         saved = Instant::now();
                     }
@@ -766,9 +925,6 @@ impl Store {
                     (*n, *left) = (*n + 1, *left + bytes);
                 }
             }
-        }
-        if !gone.is_empty() {
-            self.keep_moved(|_| {});
         }
         (gone, stuck)
     }
@@ -801,27 +957,27 @@ impl Store {
         });
     }
 
-    pub fn keep_moved(&self, f: impl FnOnce(&mut Vec<Moved>)) {
-        self.change_moved(true, f);
+    pub fn keep_moved(&self, f: impl FnOnce(&mut Vec<Moved>)) -> Result<(), String> {
+        self.change_moved(true, f)
     }
 
-    fn change_moved(&self, save: bool, f: impl FnOnce(&mut Vec<Moved>)) {
+    fn change_moved(&self, save: bool, f: impl FnOnce(&mut Vec<Moved>)) -> Result<(), String> {
         let mut all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut all);
-        if save {
-            // Without this file the Recycle Bin itself can still put things back.
-            let _ = save_json(&self.data, MOVED, &*all);
+        match save {
+            true => save_json(&self.data, MOVED, &*all),
+            false => Ok(()),
         }
     }
 
     /// How many things cleared here are still in the Recycle Bin of this drive,
     /// or only the copies among them.
-    pub fn undoable(&self, root: &str, copies: bool) -> usize {
+    pub fn undoable(&self, root: &str, id: &str, copies: bool) -> usize {
         let all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
         things(
             all.iter()
-                .filter(|m| m.drive == root && (m.copy || !copies))
-                .filter(|m| std::path::Path::new(&m.in_bin).exists()),
+                .filter(|m| m.is_on(root, id) && (m.copy || !copies))
+                .filter(|m| m.is_there(root)),
         )
     }
 
@@ -833,36 +989,40 @@ impl Store {
         roots: &[String],
         copies: bool,
     ) -> Result<(usize, Vec<Left>), String> {
-        if self.progress().running {
-            return Err("Wait for the clean-up to finish first.".into());
-        }
+        let turn = self.turn()?;
         let (mut back, mut left) = (Vec::new(), BTreeMap::<_, (usize, Left)>::new());
-        let mut mine = Vec::new();
-        self.keep_moved(|all| {
-            let (take, keep) = std::mem::take(all)
-                .into_iter()
-                .partition(|m: &Moved| roots.contains(&m.drive) && (m.copy || !copies));
-            (mine, *all) = (take, keep);
-        });
         let mut touched: Vec<String> = Vec::new();
-        let mut again = Vec::new();
-        for m in mine {
-            if !touched.contains(&m.drive) {
-                touched.push(m.drive.clone());
-            }
-            match recycle::put_back(&m.in_bin, &m.place) {
-                Ok(()) => back.push(m),
-                Err(why) => {
-                    // One line for a cache, however many files it is.
-                    let own = if m.copy {
-                        m.place.clone()
-                    } else {
-                        String::new()
-                    };
-                    let (n, _) = left
-                        .entry((m.title.clone(), why.clone(), own))
-                        .or_insert_with(|| {
-                            let (title, path) = (m.title.clone(), m.place.clone());
+        // What is done with. Everything else stays on the list, so that nothing
+        // is forgotten if this is cut short.
+        let mut done = HashSet::new();
+        let mut saved = Instant::now();
+        let save = |done: &mut HashSet<String>| {
+            let done = std::mem::take(done);
+            self.keep_moved(|all| all.retain(|m| !done.contains(&m.in_bin)))
+        };
+        let all = self.moved.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for root in roots {
+            let id = volume::volume(root).map_or(String::new(), |v| v.id);
+            let mine = |m: &&Moved| m.is_on(root, &id) && (m.copy || !copies);
+            for m in all.iter().filter(mine) {
+                if self.closing.load(Relaxed) {
+                    break;
+                }
+                if !touched.contains(root) {
+                    touched.push(root.clone());
+                }
+                let (in_bin, place) = m.paths(root);
+                match recycle::put_back(&in_bin, &place) {
+                    Ok(()) => {
+                        done.insert(m.in_bin.clone());
+                        back.push(m.clone());
+                    }
+                    Err(why) => {
+                        // One line for a cache, however many files it is.
+                        let own = if m.copy { place.clone() } else { String::new() };
+                        let line = (m.title.clone(), why.clone(), own);
+                        let (n, _) = left.entry(line).or_insert_with(|| {
+                            let (title, path) = (m.title.clone(), place);
                             (
                                 0,
                                 Left {
@@ -873,18 +1033,44 @@ impl Store {
                                 },
                             )
                         });
-                    *n += 1;
-                    // Still in the bin, so it can be tried again.
-                    if std::path::Path::new(&m.in_bin).exists() {
-                        again.push(m);
+                        *n += 1;
+                        // If it is still in the bin, it can be tried again.
+                        if !m.is_there(root) {
+                            done.insert(m.in_bin.clone());
+                        }
                     }
+                }
+                if saved.elapsed().as_millis() > 300 {
+                    // Tried again below.
+                    let _ = save(&mut done);
+                    saved = Instant::now();
                 }
             }
         }
-        if !again.is_empty() {
-            self.keep_moved(|all| all.extend(again));
+        if let Err(why) = save(&mut done) {
+            let title = "The list for putting things back".to_string();
+            let line = (title.clone(), why.clone(), String::new());
+            let (path, bytes) = (String::new(), 0);
+            left.insert(
+                line,
+                (
+                    1,
+                    Left {
+                        title,
+                        path,
+                        why,
+                        bytes,
+                    },
+                ),
+            );
         }
-        self.scan(&touched, How::QuickOnly);
+        drop(turn);
+        // Where Windows keeps no list of changes, this looks at everything.
+        touched.retain(|root| {
+            let v = volume::volume(root);
+            v.is_some_and(|v| self.drive(&v.id).full.is_some())
+        });
+        self.scan(&touched, How::Best);
         let left = left.into_values().map(|(n, l)| match n {
             1 => l,
             n => Left {
@@ -900,17 +1086,15 @@ impl Store {
     }
 
     /// Deletes everything in these drives' Recycle Bins for good. `seen` is how
-    /// many items each held when the user agreed.
-    pub fn empty_bins(&self, seen: &[(String, u64)]) -> Result<(), String> {
-        if self.progress().running {
-            return Err("Wait for the clean-up to finish first.".into());
-        }
+    /// many items and bytes each held when the user agreed.
+    pub fn empty_bins(&self, seen: &[(String, u64, u64)]) -> Result<(), String> {
+        let _turn = self.turn()?;
         let mut problems = Vec::new();
         for v in list_volumes() {
-            let Some((_, items)) = seen.iter().find(|s| s.0 == v.root) else {
+            let Some(&(_, items, bytes)) = seen.iter().find(|s| s.0 == v.root) else {
                 continue;
             };
-            if recycle::bin(&v.root).map(|b| b.1) != Some(*items) {
+            if recycle::bin(&v.root) != Some((bytes, items)) {
                 problems.push(format!(
                     "The Recycle Bin on {} has changed since you looked. Check it and try again.",
                     &v.root[..2]
@@ -921,7 +1105,7 @@ impl Store {
                 problems.push(e);
                 continue;
             }
-            self.keep_moved(|all| all.retain(|m| m.drive != v.root));
+            let _ = self.keep_moved(|all| all.retain(|m| !m.is_on(&v.root, &v.id)));
             self.edit(&v.id, |d| {
                 d.change(&v.root, &self.left_out(), |tree, _| {
                     if let Some(bin) = clean::lookup(tree, &v.root, &bin_folder(&v.root)) {
@@ -950,11 +1134,12 @@ impl Store {
     }
 }
 
-/// What could be cleared. Nothing that holds a place the user left out, since
-/// clearing it would take that place along.
+/// What could be cleared. Nothing that the user left out, or that holds such a
+/// place, since clearing it would take that place along.
 pub fn offers(tree: &Tree, root: &str, places: &Places, left_out: &[String]) -> Vec<Candidate> {
     let mut found = clean::find(tree, root, places);
-    found.retain(|c| !left_out.iter().any(|o| within(o, &c.path)));
+    let holds = |c: &Candidate| left_out.iter().any(|o| within(o, &c.path));
+    found.retain(|c| !is_left_out(left_out, &c.path) && !holds(c));
     found
 }
 
@@ -1045,11 +1230,100 @@ mod tests {
             let (back, left) = store.put_back(&["one".into()], false).unwrap();
             assert_eq!((back, left.len()), (0, refused));
             assert_eq!(
-                (store.undoable("one", false), store.undoable("two", false)),
+                (
+                    store.undoable("one", "", false),
+                    store.undoable("two", "", false)
+                ),
                 (1, 1)
             );
         }
         assert!(there.exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// A store with its own notes.
+    fn own(name: &str) -> (PathBuf, Arc<Store>) {
+        let data = std::env::temp_dir().join(format!("disklens-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let store = Arc::new(Store::new(data.clone()));
+        (data, store)
+    }
+
+    #[test]
+    fn the_list_follows_a_drive_to_its_new_letter() {
+        let (data, store) = own("letter");
+        let there = data.join("$Rthere");
+        std::fs::write(&there, "x").unwrap();
+        let rest = there.to_str().unwrap().split_at(3).1.to_string();
+        let root = there.to_str().unwrap()[..3].to_string();
+        let item = |letter: &str, volume: &str| Moved {
+            drive: letter.into(),
+            volume: volume.into(),
+            title: letter.into(),
+            place: format!("{letter}gone"),
+            in_bin: format!("{letter}{rest}"),
+            copy: false,
+        };
+        // It was Q: when this was moved. Another drive had our letter then.
+        let _ = store.keep_moved(|all| all.extend([item("Q:\\", "mine"), item(&root, "other")]));
+        assert_eq!(store.undoable(&root, "mine", false), 1);
+        assert_eq!(store.undoable(&root, "other", false), 1);
+        assert_eq!(store.undoable(&root, "third", false), 0);
+        let m = &store.moved.lock().unwrap()[0];
+        assert_eq!(m.paths(&root).1, format!("{root}gone"));
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn closing_in_the_middle_forgets_nothing() {
+        let (data, store) = own("closing");
+        let there = data.join("$Rthere");
+        std::fs::write(&there, "x").unwrap();
+        let item = |n: u32| {
+            let path = there.to_str().unwrap();
+            serde_json::json!({ "drive": "one", "title": "t", "place": format!("{n}"), "in_bin": path })
+        };
+        save_json(&data, MOVED, &[item(1), item(2)]).unwrap();
+        drop(store);
+        let store = Arc::new(Store::new(data.clone()));
+        store.closing.store(true, Relaxed);
+        let (back, left) = store.put_back(&["one".into()], false).unwrap();
+        assert_eq!((back, left.len()), (0, 0));
+        let again = Store::new(data.clone());
+        assert_eq!(again.moved.lock().unwrap().len(), 2);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn only_one_thing_is_moved_at_a_time_and_closing_waits_for_it() {
+        let (data, store) = own("turns");
+        store
+            .start_cleaning(1, &[], |store| {
+                while !store.progress().stop {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(200));
+                store.report(|p| p.count = 7);
+            })
+            .unwrap();
+        assert_eq!(store.put_back(&["one".into()], false).err().unwrap(), WAIT);
+        assert_eq!(store.empty_bins(&[]).unwrap_err(), WAIT);
+        assert!(store.start_cleaning(1, &[], |_| {}).is_err());
+        store.close();
+        assert_eq!(store.progress().count, 7);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_history_is_put_aside() {
+        let (data, store) = own("history");
+        std::fs::write(data.join("history.db"), vec![9; 9000]).unwrap();
+        let h = store.history().unwrap();
+        h.note("v", 1, 2).unwrap();
+        assert_eq!(h.used("v").unwrap(), [(1, 2)]);
+        assert_eq!(std::fs::read(data.join("history.bad.db")).unwrap()[0], 9);
+        drop(h);
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -1069,7 +1343,10 @@ mod tests {
         save_json(&data, MOVED, &all).unwrap();
         let store = Arc::new(Store::new(data.clone()));
         assert_eq!(
-            (store.undoable("one", false), store.undoable("one", true)),
+            (
+                store.undoable("one", "", false),
+                store.undoable("one", "", true)
+            ),
             (4, 2)
         );
         // Refused, because this is no Recycle Bin: one line for the cache.
@@ -1078,7 +1355,7 @@ mod tests {
         assert!(left
             .iter()
             .any(|l| l.why.starts_with("40 items did not go back.")));
-        assert_eq!(store.undoable("one", false), 4);
+        assert_eq!(store.undoable("one", "", false), 4);
         std::fs::remove_dir_all(data).unwrap();
     }
 }

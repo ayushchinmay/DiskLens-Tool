@@ -41,9 +41,21 @@ pub enum OpenError {
     Other(u32),
 }
 
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn RtlGetLastNtStatus() -> i32;
+}
+
 impl OpenError {
+    /// An app or Windows itself holds on to it.
+    pub const IN_USE: OpenError = OpenError::Other(ERROR_SHARING_VIOLATION);
+
     fn from_win32(code: u32) -> Self {
         match code {
+            // Windows says "access denied" for what is already being deleted.
+            ERROR_ACCESS_DENIED if unsafe { RtlGetLastNtStatus() } == STATUS_DELETE_PENDING => {
+                OpenError::Gone
+            }
             ERROR_ACCESS_DENIED | ERROR_PRIVILEGE_NOT_HELD => OpenError::Denied,
             ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_DELETE_PENDING => OpenError::Gone,
             c => OpenError::Other(c),
@@ -391,6 +403,29 @@ pub fn may_delete(path: &[u16]) -> Result<(), OpenError> {
     }
     drop(Handle(h));
     Ok(())
+}
+
+/// Whether a program or a library is running from this file. Windows lets go
+/// of such a file when it is moved, so [`may_delete`] would not notice. Asks
+/// for the right to change it and hands that back, so nothing changes.
+pub fn is_running(path: &[u16]) -> bool {
+    let p = verbatim(path);
+    let h = unsafe {
+        CreateFileW(
+            p.as_ptr(),
+            FILE_WRITE_DATA,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+            null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return unsafe { GetLastError() } == ERROR_SHARING_VIOLATION;
+    }
+    drop(Handle(h));
+    false
 }
 
 pub fn wide(s: &str) -> Vec<u16> {

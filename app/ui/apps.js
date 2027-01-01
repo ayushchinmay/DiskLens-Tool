@@ -357,7 +357,7 @@ function spot(s, a) {
   const fix = (look) => (a.kind === 'windows' ? null : key(el('button', { className: look, onclick: () => askWhose(s, a) }, a.kind === 'unknown' ? 'I know whose this is' : 'Wrong app?'), `whose ${s.path}`));
   return el('div', { className: 'spot' },
     key(el('button', { className: 'item', title: s.path, ariaExpanded: String(shown), onclick: () => unfold(s.path) },
-      el('span', { className: 'label' }, el('b', {}, name, el('i', {}, placeOf(s.path))), el('small', { className: 'path' }, s.path)),
+      el('span', { className: 'label' }, el('b', {}, el('span', { title: name }, name), el('i', {}, placeOf(s.path))), el('small', { className: 'path' }, s.path)),
       el('span', { className: 'size' }, size(s.bytes)), icon('more')), `spot ${s.path}`),
     tags.length || (unsure && !shown) ? el('span', { className: 'tags' }, ...tags, unsure && !shown ? fix('whose') : null) : null,
     shown ? el('div', { className: 'about' },

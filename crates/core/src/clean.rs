@@ -10,6 +10,7 @@ use crate::places::{within, Places};
 use crate::scan::{list_folder, Entry};
 use crate::tree::{DirId, Tree, LINK};
 use crate::win;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Temporary files used more recently than this are left alone.
@@ -50,6 +51,8 @@ pub enum Rule {
     Steam,
     /// Row in [`JUNK`].
     Junk(usize),
+    /// Only shown, because Windows lets nobody but an administrator touch it.
+    ByHand,
 }
 
 #[derive(Clone, Debug)]
@@ -94,14 +97,15 @@ pub struct Known {
     /// Its files do not need each other, so what is free can go while an app
     /// holds on to the rest.
     loose: bool,
+    /// Tells this cache from other folders. Asked when a setting says where it
+    /// is, because people also point those at folders with more in them.
+    looks_right: fn(&str) -> bool,
 }
 
 /// Settings looked up for [`Known::moved`].
 pub const SETTINGS: &[&str] = &[
-    "HF_HOME",
     "TORCH_HOME",
     "PIP_CACHE_DIR",
-    "UV_CACHE_DIR",
     "NPM_CONFIG_CACHE",
     "NUGET_PACKAGES",
     "CARGO_HOME",
@@ -127,14 +131,21 @@ const fn known(
         why,
         close: "",
         loose: false,
+        looks_right: |_| true,
     }
 }
 const fn loose(mut k: Known) -> Known {
     k.loose = true;
     k
 }
-const fn moved(mut k: Known, setting: &'static str, rel: &'static str) -> Known {
+const fn moved(
+    mut k: Known,
+    setting: &'static str,
+    rel: &'static str,
+    looks_right: fn(&str) -> bool,
+) -> Known {
     k.moved = Some((setting, rel));
+    k.looks_right = looks_right;
     k
 }
 const fn close(mut k: Known, app: &'static str) -> Known {
@@ -155,6 +166,7 @@ pub const KNOWN: &[Known] = &[
         known(Local, "npm-cache\\_cacache", "npm downloads", Downloads, Safe, AGAIN),
         "NPM_CONFIG_CACHE",
         "_cacache",
+        |p| has_any(p, &["content-v2"]),
     ),
     known(
         Roaming,
@@ -168,6 +180,7 @@ pub const KNOWN: &[Known] = &[
         known(Local, "pip\\cache", "pip downloads", Downloads, Safe, AGAIN),
         "PIP_CACHE_DIR",
         "",
+        is_pip_cache,
     ),
     known(
         Local,
@@ -228,6 +241,7 @@ pub const KNOWN: &[Known] = &[
         ),
         "NUGET_PACKAGES",
         "",
+        is_nuget_store,
     ),
     moved(
         known(
@@ -240,6 +254,7 @@ pub const KNOWN: &[Known] = &[
         ),
         "CARGO_HOME",
         "registry",
+        |p| has_any(p, &["cache", "index", "src"]),
     ),
     moved(
         known(
@@ -252,6 +267,7 @@ pub const KNOWN: &[Known] = &[
         ),
         "GRADLE_USER_HOME",
         "caches",
+        |p| has_any(p, &["modules-2", "journal-1", "jars-9"]),
     ),
     known(
         Home,
@@ -272,6 +288,7 @@ pub const KNOWN: &[Known] = &[
         ),
         "TORCH_HOME",
         "hub",
+        |p| has_any(p, &["checkpoints", "trusted_list"]),
     ),
     loose(known(
         Local,
@@ -388,22 +405,22 @@ pub const KNOWN: &[Known] = &[
 
 impl Known {
     fn path(&self, p: &Places) -> Option<String> {
-        if let Some((setting, rel)) = self.moved {
-            if let Some(base) = p.settings.get(setting) {
-                let full = if rel.is_empty() {
-                    base.clone()
-                } else {
-                    format!("{base}\\{rel}")
-                };
-                // A setting pointing at a drive, or at a main folder, is not a cache.
-                let sane = full.get(1..3) == Some(":\\")
-                    && full[3..].split('\\').filter(|s| !s.is_empty()).count() >= 2
-                    && ![&p.home, &p.local, &p.roaming, &p.program_data, &p.windows]
-                        .iter()
-                        .chain(&p.programs.iter().collect::<Vec<_>>())
-                        .any(|main| within(main, &full));
-                return sane.then_some(full);
-            }
+        if let Some((base, rel)) = self.setting(p) {
+            let full = plain(&format!("{base}\\{rel}"))?;
+            // A setting pointing at a drive, or at a main folder, is not a cache.
+            let main = [
+                &p.home,
+                &p.local,
+                &p.roaming,
+                &p.program_data,
+                &p.windows,
+                &p.documents,
+                &p.saved_games,
+            ];
+            let sane = full[3..].contains('\\')
+                && !main.iter().any(|m| within(m, &full))
+                && !p.programs.iter().any(|m| within(m, &full));
+            return sane.then_some(full);
         }
         let base = match self.base {
             Home => &p.home,
@@ -413,6 +430,59 @@ impl Known {
         };
         (!base.is_empty()).then(|| format!("{base}\\{}", self.rel))
     }
+
+    /// The setting that says where it is, if the user has one.
+    fn setting<'a>(&self, p: &'a Places) -> Option<(&'a String, &'static str)> {
+        let (setting, rel) = self.moved?;
+        Some((p.settings.get(setting)?, rel))
+    }
+
+    /// Whether what is there now is this cache, and nothing else with it.
+    fn fits(&self, path: &str, p: &Places) -> bool {
+        self.setting(p).is_none() || (self.looks_right)(path)
+    }
+}
+
+/// A full path without doubled slashes. `None` if it has parts that Windows
+/// reads as something else.
+fn plain(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('\\').filter(|s| !s.is_empty()).collect();
+    let drive = parts
+        .first()
+        .is_some_and(|d| d.len() == 2 && d.ends_with(':') && d.as_bytes()[0].is_ascii_alphabetic());
+    let odd = parts.iter().any(|s| s.ends_with(['.', ' ']));
+    (drive && parts.len() > 1 && !odd).then(|| parts.join("\\"))
+}
+
+fn has_any(path: &str, names: &[&str]) -> bool {
+    let named = |e: &Entry| names.iter().any(|n| e.name.eq_ignore_ascii_case(n));
+    list(path).is_ok_and(|all| all.iter().any(named))
+}
+
+/// Holds nothing but what pip puts there.
+fn is_pip_cache(path: &str) -> bool {
+    const PIP: &[&str] = &["http", "http-v2", "wheels", "selfcheck", "CACHEDIR.TAG"];
+    let of_pip = |e: &Entry| PIP.iter().any(|n| e.name.eq_ignore_ascii_case(n));
+    list(path).is_ok_and(|all| all.iter().all(of_pip))
+}
+
+/// Every folder is a package: one folder for each version, with NuGet's note.
+fn is_nuget_store(path: &str) -> bool {
+    let note = |e: &Entry| {
+        e.name.eq_ignore_ascii_case(".nupkg.metadata") || e.name.ends_with(".nupkg.sha512")
+    };
+    let version = |at: &str| list(at).is_ok_and(|all| all.iter().any(note));
+    let package = |at: &str| {
+        list(at).is_ok_and(|all| {
+            let whole = |e: &Entry| e.is_dir && !e.is_link && version(&join(at, &e.name));
+            all.iter().all(whole)
+        })
+    };
+    list(path).is_ok_and(|all| {
+        all.iter().all(|e| {
+            e.is_dir && !e.is_link && (e.name == ".tools" || package(&join(path, &e.name)))
+        })
+    })
 }
 
 // ---- build folders ----
@@ -452,7 +522,13 @@ impl Around<'_> {
     fn holds(&self, names: &[&str]) -> bool {
         self.inside
             .iter()
-            .any(|e| !e.is_dir && names.iter().any(|n| e.name.eq_ignore_ascii_case(n)))
+            .any(|e| names.iter().any(|n| e.name.eq_ignore_ascii_case(n)))
+    }
+    /// Nothing else is directly inside, such as scripts of the user's own.
+    fn holds_only(&self, names: &[&str]) -> bool {
+        self.inside
+            .iter()
+            .all(|e| names.iter().any(|n| e.name.eq_ignore_ascii_case(n)))
     }
     /// Installed apps ship `package.json` too, but not a lock file or Git.
     fn node_project(&self) -> bool {
@@ -500,7 +576,22 @@ pub const JUNK: &[Junk] = &[
         why:
             "The project won't run until you set up Python for it and 'pip install' its packages again.",
         proof: |a| {
+            const USUAL: &[&str] = &[
+                "pyvenv.cfg",
+                "Lib",
+                "lib64",
+                "Scripts",
+                "bin",
+                "Include",
+                "share",
+                "etc",
+                "man",
+                ".gitignore",
+                ".lock",
+                "CACHEDIR.TAG",
+            ];
             a.holds(&["pyvenv.cfg"])
+                && a.holds_only(USUAL)
                 && a.has(&["requirements.txt", "pyproject.toml", "Pipfile", "setup.py"])
         },
     },
@@ -514,13 +605,28 @@ pub const JUNK: &[Junk] = &[
         names: &["build", ".gradle"],
         what: "Gradle build output",
         why: "The next build makes it again.",
-        proof: |a| a.git && a.has(&["build.gradle", "build.gradle.kts"]),
+        proof: |a| {
+            const MADE: &[&str] = &[
+                "tmp",
+                "classes",
+                "libs",
+                "intermediates",
+                "outputs",
+                "reports",
+                "buildOutputCleanup",
+                "vcs-1",
+            ];
+            a.git && a.has(&["build.gradle", "build.gradle.kts"]) && a.holds(MADE)
+        },
     },
     Junk {
         names: &["obj"],
         what: ".NET build files",
         why: "The next build makes them again.",
-        proof: |a| a.has_type(&[".csproj", ".fsproj", ".vbproj"]),
+        proof: |a| {
+            a.has_type(&[".csproj", ".fsproj", ".vbproj"])
+                && a.holds(&["project.assets.json", "Debug", "Release"])
+        },
     },
     Junk {
         names: &["Library"],
@@ -580,20 +686,20 @@ fn git_tracks(folder: &str) -> Option<bool> {
         let note = std::fs::read_to_string(&git).ok()?;
         git = repo.join(note.strip_prefix("gitdir:")?.trim());
     }
-    let rel = folder
-        .strip_prefix(repo)
-        .ok()?
-        .to_str()?
-        .replace('\\', "/")
-        .to_lowercase();
+    let rel = folder.strip_prefix(repo).ok()?.to_str()?;
+    let want = format!("{}/", rel.replace('\\', "/").to_ascii_lowercase()).into_bytes();
     let Ok(index) = std::fs::read(git.join("index")) else {
         return Some(git.join("index").exists());
     };
+    // Git can keep part of its list in a second file. Assume tracked then.
+    let split = std::fs::read_dir(&git).is_ok_and(|all| {
+        all.flatten()
+            .any(|f| f.file_name().to_string_lossy().starts_with("sharedindex."))
+    });
     // Format 4 shortens names, so it can't be searched this way. Assume tracked.
-    if index.len() < 12 || &index[..4] != b"DIRC" || index[7] > 3 {
+    if split || index.len() < 12 || &index[..4] != b"DIRC" || index[7] > 3 {
         return Some(true);
     }
-    let want = format!("{rel}/").into_bytes();
     Some(
         index
             .to_ascii_lowercase()
@@ -637,68 +743,69 @@ pub fn find(tree: &Tree, root: &str, places: &Places) -> Vec<Candidate> {
 
     if let Some(id) = look(&places.temp) {
         let old = old_temp(&places.temp);
-        let (bytes, files) = old
-            .free
-            .iter()
-            .map(|t| size_of(tree, id, t))
-            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        let inside = Inside::of(tree, id);
+        let sizes = old.free.iter().map(|t| inside.size(t));
+        let (bytes, files) = sizes.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
         for path in old.locked {
-            let (bytes, files) = size_of(tree, id, &path);
+            // Where it can't be looked into, the scan may still know its dates.
+            if inside.newest(&path) >= old.limit {
+                continue;
+            }
+            let (bytes, files) = inside.size(&path);
             out.push(Candidate {
                 title: split(&path).map_or("", |p| p.1).into(),
-                path,
                 group: Group::Temp,
-                safety: Safe,
-                why: "Only an administrator can remove this. File Explorer can ask for permission."
-                    .into(),
-                close: "",
+                why: "Left behind by an app.".into(),
                 bytes,
                 files,
                 admin: true,
-                idle_days: None,
                 file_id: 0,
-                rule: Rule::Temp,
+                ..base(tree, id, path, Rule::ByHand)
             });
         }
         out.push(Candidate {
-            path: places.temp.clone(),
             title: "Temporary files".into(),
             group: Group::Temp,
-            safety: Safe,
             why: format!(
                 "Left behind by apps. Only what nothing has touched for {TEMP_DAYS} days."
             ),
-            close: "",
             bytes,
             files,
-            admin: false,
-            idle_days: None,
-            file_id: tree.dirs[id as usize].file_id,
-            rule: Rule::Temp,
+            ..base(tree, id, places.temp.clone(), Rule::Temp)
         });
     }
+    crash_reports(tree, root, places, &mut out);
 
     for (n, k) in KNOWN.iter().enumerate() {
         let Some(path) = k.path(places) else { continue };
-        if let Some(id) = look(&path).filter(|&id| !remembers(tree, id)) {
-            let mut c = Candidate {
-                title: k.title.into(),
-                group: k.group,
-                safety: k.safety,
-                why: k.why.into(),
-                close: k.close,
-                ..base(tree, id, path, Rule::Known(n))
-            };
-            if k.loose {
-                // Never promise what an app holds on to.
-                for held in loose_items(&c.path).1 {
-                    let (bytes, files) = size_of(tree, id, &held);
-                    c.bytes = c.bytes.saturating_sub(bytes);
-                    c.files = c.files.saturating_sub(files);
-                }
-            }
-            out.push(c);
+        let Some(id) = look(&path) else { continue };
+        if remembers(tree, id) || !k.fits(&path, places) {
+            continue;
         }
+        let mut c = Candidate {
+            title: k.title.into(),
+            group: k.group,
+            safety: k.safety,
+            why: k.why.into(),
+            close: k.close,
+            ..base(tree, id, path, Rule::Known(n))
+        };
+        if k.loose {
+            // Never promise what an app holds on to.
+            let inside = Inside::of(tree, id);
+            for held in loose_items(&c.path).1 {
+                let (bytes, files) = inside.size(&held);
+                c.bytes = c.bytes.saturating_sub(bytes);
+                c.files = c.files.saturating_sub(files);
+            }
+        }
+        // Shared by everyone on this PC, so Windows may want an administrator.
+        if matches!(k.base, ProgramData)
+            && held(&win::wide(&c.path), true) == Some(win::OpenError::Denied)
+        {
+            (c.admin, c.rule) = (true, Rule::ByHand);
+        }
+        out.push(c);
     }
     for (path, browser) in browser_caches(tree, root, places) {
         if let Some(id) = look(&path).filter(|&id| !remembers(tree, id)) {
@@ -770,9 +877,71 @@ pub fn find(tree: &Tree, root: &str, places: &Places) -> Vec<Candidate> {
         }
         stack.extend_from_slice(tree.child_dirs(at));
     }
+    only_what_comes_free(tree, root, &mut out);
     out.retain(|c| c.bytes >= 5 * MB);
     out.sort_by_key(|c| std::cmp::Reverse(c.bytes));
     out
+}
+
+/// What Windows wrote down when a part of it stopped working. These can be as
+/// big as the PC's memory, and nothing ever clears some of them.
+fn crash_reports(tree: &Tree, root: &str, places: &Places, out: &mut Vec<Candidate>) {
+    let limit = win::now() - TEMP_DAYS * DAY;
+    let Some(windows) = lookup(tree, root, &places.windows) else {
+        return;
+    };
+    let mut add = |id: DirId, path: String, only: &dyn Fn(&str) -> bool| {
+        let (mut bytes, mut files) = (0, 0);
+        for f in tree
+            .child_files(id)
+            .iter()
+            .map(|&f| &tree.files[f as usize])
+        {
+            if f.modified < limit && only(&tree.name_text(f.name).to_lowercase()) {
+                (bytes, files) = (bytes + f.bytes, files + 1);
+            }
+        }
+        if files > 0 {
+            out.push(Candidate {
+                title: "Windows crash reports".into(),
+                why: "Written when part of Windows, such as the graphics driver, stopped working. Only useful to whoever is fixing that.".into(),
+                bytes,
+                files,
+                admin: true,
+                ..base(tree, id, path, Rule::ByHand)
+            });
+        }
+    };
+    add(windows, join(&places.windows, "MEMORY.DMP"), &|n| {
+        n == "memory.dmp"
+    });
+    let live = join(&places.windows, "LiveKernelReports");
+    for id in lookup(tree, root, &live)
+        .into_iter()
+        .flat_map(|id| tree.below(id))
+    {
+        add(id, path_now(tree, id, root), &|n| n.ends_with(".dmp"));
+    }
+}
+
+/// Takes out what would not come free, because the same file also has a name
+/// outside the folder. Some tools link one copy into many projects.
+fn only_what_comes_free(tree: &Tree, root: &str, all: &mut [Candidate]) {
+    let mut of: HashMap<DirId, usize> = HashMap::new();
+    for (n, c) in all.iter().enumerate() {
+        let whole = !matches!(c.rule, Rule::Temp | Rule::ByHand);
+        if let Some(id) = lookup(tree, root, &c.path).filter(|_| whole) {
+            of.extend(tree.below(id).map(|d| (d, n)));
+        }
+    }
+    for (owner, bytes, dirs) in tree.links() {
+        if let Some(&n) = of.get(&owner()) {
+            if dirs.iter().any(|d| of.get(&d.1) != Some(&n)) {
+                all[n].bytes = all[n].bytes.saturating_sub(bytes);
+                all[n].files = all[n].files.saturating_sub(1);
+            }
+        }
+    }
 }
 
 fn base(tree: &Tree, id: DirId, path: String, rule: Rule) -> Candidate {
@@ -832,10 +1001,13 @@ fn remembers_now(path: &str, deeper: u32) -> bool {
         }))
 }
 
-/// Someone may have cloned a project into a folder called `build`.
+/// Someone may have cloned a project into a folder called `build`. What was
+/// put there after the scan is found by [`reason_to_stay`].
 fn holds_git(tree: &Tree, id: DirId) -> bool {
-    tree.below(id)
-        .any(|d| tree.name_text(tree.dirs[d as usize].name) == ".git")
+    tree.below(id).any(|d| {
+        tree.name_text(tree.dirs[d as usize].name)
+            .eq_ignore_ascii_case(".git")
+    })
 }
 
 /// Days since anything in the project changed, leaving out build folders.
@@ -925,7 +1097,9 @@ pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<S
                 Err("It is no longer the temporary folder.".into())
             };
         }
-        Rule::Known(n) => KNOWN.get(*n).is_some_and(|k| same(k.path(places))),
+        Rule::Known(n) => KNOWN
+            .get(*n)
+            .is_some_and(|k| same(k.path(places)) && k.fits(&c.path, places)),
         Rule::Browser => within(&c.path, &places.local) && PURE.contains(&name),
         Rule::Steam => {
             name.eq_ignore_ascii_case("shadercache")
@@ -934,6 +1108,7 @@ pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<S
         Rule::Junk(n) => JUNK
             .get(*n)
             .is_some_and(|j| junk_proven(j, &c.path, places)),
+        Rule::ByHand => false,
     };
     let cache = matches!(c.rule, Rule::Known(_) | Rule::Browser);
     if !proven || (cache && remembers_now(&c.path, 2)) {
@@ -947,7 +1122,50 @@ pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<S
             Ok(free)
         };
     }
-    Ok(vec![c.path.clone()])
+    match reason_to_stay(&c.path, matches!(c.rule, Rule::Junk(_))) {
+        Some(why) => Err(why.into()),
+        None => Ok(vec![c.path.clone()]),
+    }
+}
+
+/// Goes through a folder as it is now, for what a saved scan can't tell: a
+/// program that is running from it, or a project that was cloned into it.
+fn reason_to_stay(path: &str, project: bool) -> Option<&'static str> {
+    let mut stack = vec![win::wide(path)];
+    let mut buf = win::ListBuffer::default();
+    while let Some(at) = stack.pop() {
+        let mut why = None;
+        let looked = win::open_dir(&at).and_then(|dir| {
+            win::list(&dir, &mut buf, |e| {
+                if project && is_git(e.name) {
+                    why = Some("There is a Git project inside, so it was left alone.");
+                } else if e.is_link() {
+                } else if e.is_dir() {
+                    stack.push(win::join(&at, e.name));
+                } else if is_program(e.name) && win::is_running(&win::join(&at, e.name)) {
+                    why = Some("A program is running from it. Close that and try again.");
+                }
+            })
+        });
+        match looked {
+            _ if why.is_some() => return why,
+            Ok(()) | Err(win::OpenError::Gone) => {}
+            Err(_) => return Some("Windows would not show all of it, so it was left alone."),
+        }
+    }
+    None
+}
+
+fn is_git(name: &[u16]) -> bool {
+    name.len() == 4 && String::from_utf16_lossy(name).eq_ignore_ascii_case(".git")
+}
+
+/// Whether Windows could be running code from a file with this name.
+fn is_program(name: &[u16]) -> bool {
+    let end = String::from_utf16_lossy(&name[name.len().saturating_sub(5)..]).to_lowercase();
+    [".exe", ".dll", ".pyd", ".node", ".ocx", ".sys"]
+        .iter()
+        .any(|x| end.ends_with(x))
 }
 
 /// What can leave a cache whose files do not need each other, and what has to
@@ -964,7 +1182,7 @@ fn loose_items(path: &str) -> (Vec<String>, Vec<String>) {
             (set(&e.name), at, stays)
         })
         .collect();
-    let busy: std::collections::HashSet<&str> = all
+    let busy: HashSet<&str> = all
         .iter()
         .filter(|(_, _, stays)| *stays)
         .map(|(set, ..)| set.as_str())
@@ -983,7 +1201,11 @@ fn held(path: &[u16], folder: bool) -> Option<win::OpenError> {
     while let Some((at, folder)) = stack.pop() {
         let free = win::may_delete(&at).and_then(|()| {
             if !folder {
-                return Ok(());
+                return if is_program(&at) && win::is_running(&at) {
+                    Err(win::OpenError::IN_USE)
+                } else {
+                    Ok(())
+                };
             }
             win::list(&win::open_dir(&at)?, &mut buf, |e| {
                 stack.push((win::join(&at, e.name), e.is_dir() && !e.is_link()));
@@ -1020,15 +1242,20 @@ pub(crate) fn straight(path: &str) -> Result<(), String> {
 #[derive(Default)]
 struct OldTemp {
     free: Vec<String>,
-    /// Windows lets only an administrator remove these.
+    /// Windows lets only an administrator remove these, or look into them.
     locked: Vec<String>,
+    /// What was touched after this is not old.
+    limit: i64,
 }
 
 /// Looks at created, written and changed times of everything inside each item.
 /// Whatever an app holds on to is left out.
 fn old_temp(temp: &str) -> OldTemp {
     let limit = win::now() - TEMP_DAYS * DAY;
-    let mut out = OldTemp::default();
+    let mut out = OldTemp {
+        limit,
+        ..OldTemp::default()
+    };
     let Ok(dir) = win::open_dir(&win::wide(temp)) else {
         return out;
     };
@@ -1036,39 +1263,45 @@ fn old_temp(temp: &str) -> OldTemp {
         if e.touched < limit && !e.is_link() {
             let path = join(temp, &String::from_utf16_lossy(e.name));
             let at = win::wide(&path);
-            if !e.is_dir() || quiet_since(&at, limit) {
-                match held(&at, e.is_dir()) {
-                    None => out.free.push(path),
-                    Some(win::OpenError::Denied) => out.locked.push(path),
-                    Some(_) => {}
+            let quiet = if e.is_dir() {
+                quiet_since(&at, limit)
+            } else {
+                Ok(true)
+            };
+            match quiet.map(|q| q.then(|| held(&at, e.is_dir()))) {
+                Ok(Some(None)) => out.free.push(path),
+                Ok(Some(Some(win::OpenError::Denied))) | Err(win::OpenError::Denied) => {
+                    out.locked.push(path)
                 }
+                _ => {}
             }
         }
     });
     out
 }
 
-/// Whether everything below a folder is older than `limit`. Anything that
-/// can't be read counts as recent.
-fn quiet_since(path: &[u16], limit: i64) -> bool {
+/// Whether everything below a folder is older than `limit`. An error if part
+/// of it can't be read and the rest is old.
+fn quiet_since(path: &[u16], limit: i64) -> Result<bool, win::OpenError> {
     let mut stack = vec![path.to_vec()];
     let mut buf = win::ListBuffer::default();
+    let mut unread = None;
     while let Some(at) = stack.pop() {
-        let Ok(dir) = win::open_dir(&at) else {
-            return false;
-        };
         let mut quiet = true;
-        let done = win::list(&dir, &mut buf, |e| {
-            quiet &= e.touched < limit;
-            if e.is_dir() && !e.is_link() {
-                stack.push(win::join(&at, e.name));
-            }
+        let done = win::open_dir(&at).and_then(|dir| {
+            win::list(&dir, &mut buf, |e| {
+                quiet &= e.touched < limit;
+                if e.is_dir() && !e.is_link() {
+                    stack.push(win::join(&at, e.name));
+                }
+            })
         });
-        if done.is_err() || !quiet {
-            return false;
+        if !quiet {
+            return Ok(false);
         }
+        unread = unread.or(done.err());
     }
-    true
+    unread.map_or(Ok(true), Err)
 }
 
 /// Whether an app named in [`Candidate::close`] is running, also out of sight.
@@ -1131,18 +1364,37 @@ pub fn path_now(tree: &Tree, id: DirId, root: &str) -> String {
     format!("{}{}", &root[..1], &old[1..])
 }
 
-/// Size of one item inside the temporary folder.
-pub fn size_of(tree: &Tree, temp: DirId, path: &str) -> (u64, u64) {
-    let Some((_, name)) = split(path) else {
-        return (0, 0);
-    };
-    if let Some(id) = tree
-        .child_dirs(temp)
-        .iter()
-        .find(|&&c| tree.name_text(tree.dirs[c as usize].name) == name)
-    {
-        let d = &tree.dirs[*id as usize];
-        return (d.total_bytes, d.total_files);
+/// Sizes of what is directly inside one folder. Keeps the names at hand,
+/// because a temporary folder can hold thousands of things.
+pub struct Inside<'a> {
+    tree: &'a Tree,
+    dirs: HashMap<String, DirId>,
+}
+
+impl<'a> Inside<'a> {
+    pub fn of(tree: &'a Tree, folder: DirId) -> Self {
+        let named = |&c: &DirId| (tree.name_text(tree.dirs[c as usize].name), c);
+        Inside {
+            tree,
+            dirs: tree.child_dirs(folder).iter().map(named).collect(),
+        }
     }
-    (win::exact_size(&win::wide(path)).unwrap_or(0), 1)
+
+    fn dir(&self, path: &str) -> Option<&crate::tree::Dir> {
+        let id = self.dirs.get(split(path)?.1)?;
+        Some(&self.tree.dirs[*id as usize])
+    }
+
+    /// Bytes and files of one item, by its full path.
+    pub fn size(&self, path: &str) -> (u64, u64) {
+        match self.dir(path) {
+            Some(d) => (d.total_bytes, d.total_files),
+            None => (win::exact_size(&win::wide(path)).unwrap_or(0), 1),
+        }
+    }
+
+    /// The last change to a file in it that the scan saw.
+    fn newest(&self, path: &str) -> i64 {
+        self.dir(path).map_or(0, |d| d.newest)
+    }
 }

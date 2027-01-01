@@ -181,7 +181,7 @@ Open **Free up space** and press **Put back**, next to the Recycle Bin. This wor
 <details>
 <summary><b>Something is greyed out, or "stayed where it was"</b></summary>
 
-The app that owns it is open. Close it, also from the icons next to the clock, and try again. Some leftovers, often from updates, can only be removed by an administrator. The app shows them but never moves them. To remove one, press the folder button beside it, then delete it in File Explorer, which asks for permission.
+The app that owns it is open. Close it, also from the icons next to the clock, and try again. Some leftovers, such as Windows' own crash reports, can only be removed by an administrator. The app lists them but never moves them. To remove one, press the folder button beside it, then delete it in File Explorer, which asks for permission.
 </details>
 
 <details>

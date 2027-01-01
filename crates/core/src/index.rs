@@ -133,17 +133,26 @@ pub fn load_trail(path: &Path, since: Mark) -> Option<Trail> {
 
 fn write(path: &Path, magic: &[u8; 4], body: &[u8]) -> io::Result<()> {
     use std::io::Write;
+    use std::sync::Mutex;
+    // One at a time, or two saves of the same drive would mix in one file.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     // Swap in the finished file so a crash can't leave a broken one behind.
     let mut temp = path.as_os_str().to_owned();
     temp.push(".tmp");
-    {
+    let save = || {
         let mut f = std::fs::File::create(&temp)?;
         f.write_all(magic)?;
         f.write_all(&crc32fast::hash(body).to_le_bytes())?;
         f.write_all(body)?;
         f.sync_all()?;
-    }
-    std::fs::rename(&temp, path)
+        drop(f);
+        std::fs::rename(&temp, path)
+    };
+    save().inspect_err(|_| {
+        // Half a file helps nobody, least of all on a full drive.
+        let _ = std::fs::remove_file(&temp);
+    })
 }
 
 /// Splits a file into its kind and its contents, if it is undamaged.

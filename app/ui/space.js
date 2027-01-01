@@ -13,7 +13,9 @@ const GROUPS = [
   { key: 'games', name: 'Game graphics cache', pic: 'game', k: 5, after: 'Games may start slower the first time. Your saves and settings stay.' },
   { key: 'apps', name: 'App caches', pic: 'app', k: 1, after: 'Some apps may open a bit slower once. Your files and settings stay.' },
   { key: 'downloads', name: 'Downloads kept by coding tools', pic: 'down', k: 4, after: 'Everything you installed with pip or npm keeps working.' },
+  { key: 'admin', name: 'Only for an administrator', pic: 'lock', k: 0, after: '' },
 ];
+const groupOf = (o) => (o.admin ? 'admin' : o.group);
 const KINDS = [
   { kind: 'Programs', k: 3, pic: 'app', say: 'Uninstall the ones you don\'t use.', go: ['Open Windows\' list of apps', 'apps'] },
   { kind: 'Games', k: 2, pic: 'game', say: 'Uninstall the ones you\'ve finished, in Steam or wherever you got them.' },
@@ -128,9 +130,8 @@ function safe(mine) {
       el('strong', {}, head), el('span', {}, say),
       list.length ? el('p', {}, 'Your files, programs, games and sign-ins all stay. Everything goes to the Recycle Bin first, so you can put it back.') : null,
       shut.length && free.length ? el('p', { className: 'wait' }, icon('warn'), `${words(shut)} ${shut.length > 1 ? 'are' : 'is'} open. Close ${shut.length > 1 ? 'them' : 'it'} to clear another ${size(total(list.filter((o) => o.open)))}.`) : null,
-      locked.length && (free.length || shut.length) ? el('p', { className: 'wait' }, icon('warn'), `Another ${size(total(locked))} can only be removed by an administrator.`) : null,
       notYet.length ? el('p', {}, `${words(notYet)} ${notYet.length > 1 ? 'have' : 'has'} not been scanned, so ${notYet.length > 1 ? 'they are' : 'it is'} not in here.`) : null),
-    list.length ? el('div', { className: 'rows' }, ...GROUPS.map((g) => [g, list.filter((o) => o.group === g.key)]).sort((a, b) => gain(b[1]) - gain(a[1])).map((g) => group(...g))) : null,
+    list.length ? el('div', { className: 'rows' }, ...GROUPS.map((g) => [g, list.filter((o) => groupOf(o) === g.key)]).sort((a, b) => gain(b[1]) - gain(a[1])).map((g) => group(...g))) : null,
     list.length ? action(on, key(el('button', { className: 'pill', disabled: !free.length || !!working, onclick: () => pick(free, on.length < free.length) }, on.length < free.length || !free.length ? 'Select all' : 'Select none'), 'all')) : null);
 }
 
@@ -144,11 +145,12 @@ function group(g, list) {
   const on = free.filter((o) => picked.has(o.path)).length;
   // Only what can go now, so that the sizes add up to the one at the top.
   const bytes = size(total(free.length ? free : list));
-  const box = tick(free, on, `${g.name}, ${bytes}`, g.key);
+  // Nothing to tick where nothing can go from here.
+  const box = g.key === 'admin' ? el('span', { className: 'no-tick' }) : tick(free, on, `${g.name}, ${bytes}`, g.key);
   const shut = [...new Set(list.filter((o) => o.open).map((o) => o.close))];
   // One thing by itself needs no list.
-  const single = rows.length === 1 && g.key === 'temp' && !list[0].admin;
-  const wait = shut.length ? `Close ${words(shut)} to clear this.` : 'Only an administrator can remove these.';
+  const single = rows.length === 1 && g.key === 'temp';
+  const wait = shut.length ? `Close ${words(shut)} to clear this.` : 'Delete these in File Explorer. Windows asks for permission first.';
   return el('div', { className: `group k${g.k}${free.length ? '' : ' shut'}` },
     el('div', { className: 'head' },
       el('label', {}, box, el('span', { className: 'chip' }, icon(g.pic)),
@@ -178,7 +180,7 @@ function tick(list, on, name, k) {
 function offer(row) {
   const o = row[0];
   const free = row.filter(can);
-  const box = tick(free, free.filter((r) => picked.has(r.path)).length, o.title, o.path);
+  const box = o.admin ? el('span', { className: 'no-tick' }) : tick(free, free.filter((r) => picked.has(r.path)).length, o.title, o.path);
   const idle = o.idleDays == null ? '' : o.idleDays < 1 ? ' You worked on it today.' : ` Not changed for ${span(o.idleDays)}.`;
   return el('div', { className: `item${can(o) ? '' : ' wait'}${o.admin ? ' locked' : ''}`, title: row.map((r) => r.path).join('\n') },
     el('label', {}, box, el('span', { className: 'label' }, el('b', {}, o.title),
@@ -342,7 +344,7 @@ async function askEmpty() {
   loading = true;
   draw();
   let after = null;
-  try { await call('empty_bins', { seen: seen.map((b) => [b.root, b.items]) }); after = before; } catch (e) { app.say(String(e)); }
+  try { await call('empty_bins', { seen: seen.map((b) => [b.root, b.items, b.bytes]) }); after = before; } catch (e) { app.say(String(e)); }
   result = after == null ? null : { emptied: after };
   loading = false;
   await app.recount();

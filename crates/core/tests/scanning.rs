@@ -358,16 +358,14 @@ fn every_scan_adds_a_snapshot() {
         .collect();
     assert_eq!(times, [100, 200]);
     assert!(h.snapshots("other").unwrap().is_empty());
-    assert_eq!(
-        h.size(first, "\\grows\\inner").unwrap(),
-        Some(12 * MB as u64)
-    );
-    assert_eq!(
-        h.size(second, "\\grows\\inner").unwrap(),
-        Some(27 * MB as u64)
-    );
-    assert_eq!(h.size(second, "").unwrap(), Some(28 * MB as u64));
-    assert_eq!(h.size(second, "\\tiny").unwrap(), None);
+    let size = |snapshot: i64, path: &str| {
+        let all = h.sizes(snapshot).unwrap();
+        all.iter().find(|s| s.0 == path).map(|s| s.1 / MB as u64)
+    };
+    assert_eq!(size(first, "\\grows\\inner"), Some(12));
+    assert_eq!(size(second, "\\grows\\inner"), Some(27));
+    assert_eq!(size(second, ""), Some(28));
+    assert_eq!(size(second, "\\tiny"), None);
 }
 
 #[test]

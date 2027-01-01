@@ -367,7 +367,7 @@ fn finds_known_caches_wherever_settings_put_them() {
         "home\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\x",
         "home\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Login Data",
         "home\\.cache\\torch\\hub\\x",
-        "models\\torch\\hub\\x",
+        "models\\torch\\hub\\checkpoints\\x",
         // Chosen by hand, and not always online any more.
         "home\\.cache\\huggingface\\hub\\x",
     ] {
@@ -389,6 +389,159 @@ fn finds_known_caches_wherever_settings_put_them() {
             "home\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache",
             "home\\AppData\\Local\\npm-cache\\_cacache",
             "models\\torch\\hub",
+        ]
+    );
+}
+
+#[test]
+fn a_setting_never_turns_a_users_folder_into_a_cache() {
+    let mut w = World::new("settings");
+    let at = |w: &World, r: &str| w.dir.join(r).to_str().unwrap().to_string();
+    let set = |w: &mut World, k: &str, v: String| w.places.settings.insert(k.into(), v);
+    for (pip, nuget) in [
+        ("mine\\notes", "mine\\code"),
+        ("mine\\\\notes", "mine\\code\\"),
+    ] {
+        w.file("mine\\notes\\http\\x", 10 * MB);
+        w.file("mine\\notes\\thesis.docx", 10 * MB);
+        w.file("mine\\code\\app\\1.0\\x", 10 * MB);
+        for (k, v) in [("PIP_CACHE_DIR", pip), ("NUGET_PACKAGES", nuget)] {
+            let v = at(&w, v);
+            set(&mut w, k, v);
+        }
+        assert!(w.offers().is_empty(), "{:?}", w.paths());
+    }
+
+    // The same places, once there is nothing in them but the cache.
+    fs::remove_file(w.dir.join("mine\\notes\\thesis.docx")).unwrap();
+    w.file("mine\\code\\app\\1.0\\.nupkg.metadata", 10);
+    assert_eq!(w.paths(), ["mine\\code", "mine\\notes"]);
+    let c = w.offer("mine\\notes").unwrap();
+    assert!(targets(&c, &w.places, true).is_ok());
+    w.file("mine\\notes\\new.docx", 10);
+    assert!(targets(&c, &w.places, true).is_err(), "looked at again");
+}
+
+#[test]
+fn build_folders_with_something_of_the_users_are_left_alone() {
+    let w = World::new("own-files");
+    w.file("py\\setup.py", 10);
+    w.file("py\\env\\pyvenv.cfg", 10);
+    w.file("py\\env\\Lib\\x.pyd", 30 * MB);
+    w.file("net\\app.csproj", 10);
+    w.file("net\\obj\\meshes\\hero.obj", 30 * MB);
+    assert_eq!(w.paths(), ["py\\env"]);
+    w.file("py\\env\\my-script.py", 10);
+    w.file("net\\obj\\project.assets.json", 10);
+    assert_eq!(w.paths(), ["net\\obj"]);
+}
+
+/// A copy of a small Windows program that runs for a minute.
+fn stand_in(at: &Path) -> std::process::Child {
+    let windows = std::env::var("SystemRoot").unwrap();
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::copy(format!("{windows}\\System32\\PING.EXE"), at).unwrap();
+    Command::new(at)
+        .args(["-n", "60", "127.0.0.1"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn nothing_goes_from_under_a_running_program() {
+    let w = World::new("running");
+    w.file("py\\setup.py", 10);
+    w.file("py\\venv\\pyvenv.cfg", 10);
+    w.file("py\\venv\\Lib\\x.pyd", 30 * MB);
+    let temp = "home\\AppData\\Local\\Temp";
+    age(&w.file(&format!("{temp}\\tool\\data"), 6 * MB), 20);
+    let mut python = stand_in(&w.dir.join("py\\venv\\Scripts\\python.exe"));
+    let tool = w.dir.join(temp).join("tool");
+    let mut other = stand_in(&tool.join("tool.exe"));
+    for p in [tool.join("tool.exe"), tool] {
+        age(&p, 20);
+    }
+    let venv = w.offer("py\\venv").unwrap();
+    let said = targets(&venv, &w.places, true);
+    let offered = w.offer(temp);
+    for p in [&mut python, &mut other] {
+        p.kill().unwrap();
+        p.wait().unwrap();
+    }
+    assert!(said.unwrap_err().contains("program is running"));
+    assert!(offered.is_none(), "{offered:?}");
+    assert!(targets(&venv, &w.places, true).is_ok());
+    assert!(w.offer(temp).is_some());
+}
+
+#[test]
+fn a_project_cloned_after_the_scan_is_found() {
+    let w = World::new("cloned");
+    w.file("r\\Cargo.toml", 10);
+    w.file("r\\target\\CACHEDIR.TAG", 10);
+    w.file("r\\target\\big", 30 * MB);
+    let c = w.offer("r\\target").unwrap();
+    assert!(targets(&c, &w.places, true).is_ok());
+    // A second working copy has a file of this name instead of a folder.
+    w.file("r\\target\\deep\\copy\\.git", 10);
+    let said = targets(&c, &w.places, true).unwrap_err();
+    assert!(said.contains("Git project inside"), "{said}");
+}
+
+#[test]
+fn a_git_list_in_two_files_is_not_guessed_at() {
+    let w = World::new("split-git");
+    let p = w.dir.join("site");
+    w.file("site\\package.json", 10);
+    w.file("site\\node_modules\\x.js", 30 * MB);
+    git(&p, &["init", "-q"]);
+    git(&p, &["add", "-f", "."]);
+    git(&p, &["update-index", "--split-index"]);
+    assert!(w.offer("site\\node_modules").is_none());
+}
+
+#[test]
+fn promises_only_what_has_no_other_name_elsewhere() {
+    let w = World::new("links");
+    for p in ["a", "b"] {
+        w.file(&format!("{p}\\package.json"), 10);
+        w.file(&format!("{p}\\yarn.lock"), 10);
+        w.file(&format!("{p}\\node_modules\\own.js"), 21 * MB);
+    }
+    let link = |from: &str, to: &str| {
+        let to = w.dir.join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::hard_link(w.dir.join(from), to).unwrap();
+    };
+    // In a store that stays, in both projects, and twice in the same one.
+    w.file("store\\s.js", 9 * MB);
+    link("store\\s.js", "a\\node_modules\\s.js");
+    w.file("a\\node_modules\\both.js", 8 * MB);
+    link("a\\node_modules\\both.js", "b\\node_modules\\both.js");
+    w.file("b\\node_modules\\twice.js", 7 * MB);
+    link("b\\node_modules\\twice.js", "b\\node_modules\\in\\twice.js");
+    let size = |p: &str| w.offer(&format!("{p}\\node_modules")).unwrap().bytes / MB as u64;
+    assert_eq!((size("a"), size("b")), (21, 28));
+}
+
+#[test]
+fn crash_reports_of_windows_are_shown_for_an_administrator() {
+    let w = World::new("reports");
+    age(&w.file("Windows\\LiveKernelReports\\old.dmp", 30 * MB), 20);
+    w.file("Windows\\LiveKernelReports\\new.dmp", 30 * MB);
+    age(&w.file("Windows\\MEMORY.DMP", 20 * MB), 20);
+    age(&w.file("Windows\\System32\\big.dll", 90 * MB), 20);
+    let all: Vec<_> = w
+        .offers()
+        .into_iter()
+        .map(|(path, c)| (path, c.bytes / MB as u64, c.admin))
+        .collect();
+    assert_eq!(
+        all,
+        [
+            ("Windows\\LiveKernelReports".to_string(), 30, true),
+            ("Windows\\MEMORY.DMP".to_string(), 20, true)
         ]
     );
 }
@@ -464,14 +617,7 @@ fn leaves_an_app_alone_while_it_is_open() {
         .offer("home\\AppData\\Roaming\\Cursor\\CachedData")
         .unwrap();
     assert!(targets(&c, &w.places, true).is_ok());
-    let windows = std::env::var("SystemRoot").unwrap();
-    let stand_in = w.dir.join("Cursor.exe");
-    fs::copy(format!("{windows}\\System32\\PING.EXE"), &stand_in).unwrap();
-    let mut app = Command::new(&stand_in)
-        .args(["-n", "60", "127.0.0.1"])
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut app = stand_in(&w.dir.join("Cursor.exe"));
     let said = targets(&c, &w.places, true);
     app.kill().unwrap();
     app.wait().unwrap();
@@ -595,6 +741,19 @@ fn recycling_is_all_or_nothing() {
         bin.recycle(&s(w.dir.join("never-was"))).unwrap_err(),
         Kept::Gone
     );
+}
+
+#[test]
+fn a_name_windows_misreads_never_takes_something_else_along() {
+    let w = World::new("odd-names");
+    let bin = Recycler::new().unwrap();
+    let keep = w.file("notes", 10);
+    let odd = format!("\\\\?\\{}\\notes.", w.dir.display());
+    fs::write(&odd, "x").unwrap();
+    let said = bin.recycle(&odd[4..]).unwrap_err();
+    assert_eq!(said, Kept::OddName);
+    assert!(keep.exists() && Path::new(&odd).exists());
+    fs::remove_file(&odd).unwrap();
 }
 
 #[test]
@@ -737,9 +896,8 @@ fn removing_loose_files_and_filling_the_bin_keep_the_totals_right() {
     .unwrap();
     let (before, files) = (t.dirs[0].total_bytes, t.dirs[0].total_files);
     let temp = t.find(&["temp"]).unwrap();
-    let size = |n: &str| {
-        disklens_core::clean::size_of(&t, temp, &format!("{}\\temp\\{n}", w.dir.display())).0
-    };
+    let inside = disklens_core::clean::Inside::of(&t, temp);
+    let size = |n: &str| inside.size(&format!("{}\\temp\\{n}", w.dir.display())).0;
     let gone = vec![
         ("big.bin".to_string(), size("big.bin")),
         ("small.txt".to_string(), size("small.txt")),

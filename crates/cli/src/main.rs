@@ -13,8 +13,23 @@ fn gb(b: u64) -> f64 {
     b as f64 / (1u64 << 30) as f64
 }
 
+/// A full path in Windows' own form. `C:` means the drive, and not the folder
+/// that was last used on it.
+fn full(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    if path.len() == 2 && path.ends_with(':') {
+        return format!("{}\\", path.to_uppercase());
+    }
+    std::path::absolute(&path).map_or(path, |p| p.to_string_lossy().into_owned())
+}
+
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, path, ..] = args.as_mut_slice() {
+        if ["scan", "advise"].contains(&what.as_str()) {
+            *path = full(path);
+        }
+    }
     match args.first().map(String::as_str) {
         Some("drives") => {
             for v in list_volumes() {

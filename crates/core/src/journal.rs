@@ -50,8 +50,6 @@ pub struct Journal {
     pub first: Mark,
     /// Where the next entry will go.
     pub end: Mark,
-    /// Room Windows gives the log, in bytes.
-    pub room: u64,
 }
 
 impl Journal {
@@ -99,7 +97,6 @@ impl Journal {
                     at: d.FirstUsn.max(d.LowestValidUsn),
                 },
                 end: Mark { log, at: d.NextUsn },
-                room: d.MaximumSize,
             })
         }
     }

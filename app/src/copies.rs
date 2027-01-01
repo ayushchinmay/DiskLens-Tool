@@ -2,6 +2,7 @@
 //! clears what the user picked.
 
 use crate::facts::{facts, Who};
+use crate::settings::is_left_out;
 use crate::store::{Left, Moved, Store};
 use crate::view::unix;
 use disklens_core::apps::Role;
@@ -209,7 +210,6 @@ pub struct CopyView {
     path: String,
     bytes: u64,
     created: i64,
-    modified: i64,
     app: Option<Who>,
     /// An app or a project may count on finding it there.
     needed: bool,
@@ -239,6 +239,7 @@ pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> C
         .iter()
         .find(other)
         .map(|l| l.scope.clone());
+    let left_out = store.left_out();
     let want = Pattern::new(text);
     let name = |path: &str| split(path).map_or(String::new(), |p| p.1.to_string());
     let (mut count, mut extra) = (0, 0);
@@ -258,11 +259,13 @@ pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> C
     let mut sets = Vec::new();
     for (id, t) in picked {
         // Some may be gone by now. While the check runs they were just seen.
-        let here: Vec<usize> = if running {
+        let mut here: Vec<usize> = if running {
             (0..t.files.len()).collect()
         } else {
             t.here()
         };
+        // Places the user has left out since.
+        here.retain(|&n| !is_left_out(&left_out, &t.files[n].path));
         if here.len() < 2 {
             continue;
         }
@@ -292,7 +295,6 @@ pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> C
                         path: f.path.clone(),
                         bytes: f.bytes,
                         created: unix(f.created),
-                        modified: unix(f.modified),
                         app: who(&f.path),
                         needed: f.needed,
                     }
@@ -301,7 +303,7 @@ pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> C
         })
         .collect();
     let drives = disklens_core::list_volumes().into_iter();
-    let undo = drives.map(|v| store.undoable(&v.root, true)).sum();
+    let undo = drives.map(|v| store.undoable(&v.root, &v.id, true)).sum();
     CopiesView {
         number,
         scope,
@@ -346,6 +348,10 @@ pub fn clear(store: &Arc<Store>, number: u64, chosen: &[(usize, usize)]) -> Resu
         jobs.iter()
             .flat_map(|(_, t, files)| files.iter().map(|&n| t.files[n].path.as_str()))
     };
+    let left_out = store.left_out();
+    if paths().any(|p| is_left_out(&left_out, p)) {
+        return Err(changed());
+    }
     let mut drives = disklens_core::list_volumes();
     drives.retain(|v| paths().any(|p| within(p, &v.root)));
     let total = paths().count();
@@ -372,9 +378,11 @@ fn clear_all(store: &Store, check: &Check, drives: &[Volume], jobs: Vec<Job>) {
             let drive = drives.iter().position(|v| within(&f.path, &v.root));
             match (result, drive) {
                 (Ok(in_bin), Some(n)) => {
-                    store.keep_moved(|all| {
+                    // Saved once more at the end, where a problem is told.
+                    let _ = store.keep_moved(|all| {
                         all.push(Moved {
                             drive: drives[n].root.clone(),
+                            volume: drives[n].id.clone(),
                             title: title(&f.path),
                             place: f.path.clone(),
                             in_bin,
@@ -509,9 +517,10 @@ mod tests {
         assert_eq!(view(&store, "?:\\", "", "", 10).undo, 2);
 
         // Something from the other page stays in the bin, and so does its note.
-        store.keep_moved(|all| {
+        let _ = store.keep_moved(|all| {
             all.push(Moved {
                 drive: root.clone(),
+                volume: String::new(),
                 title: "Cache".into(),
                 place: String::new(),
                 in_bin: dir.join("data").to_str().unwrap().into(),
@@ -520,8 +529,8 @@ mod tests {
         });
         let (back, kept) = store.put_back(std::slice::from_ref(&root), true).unwrap();
         assert_eq!((back, kept.len(), left()), (2, 0, 3));
-        assert_eq!(store.undoable(&root, true), 0);
-        assert_eq!(store.undoable(&root, false), 1);
+        assert_eq!(store.undoable(&root, "", true), 0);
+        assert_eq!(store.undoable(&root, "", false), 1);
         // And what came back is in the list again.
         assert_eq!(view(&store, "", "", "", 10).sets[0].files.len(), 3);
         std::fs::remove_dir_all(dir).unwrap();
@@ -628,8 +637,8 @@ mod tests {
         let here = dir.join("x").to_str().unwrap().replace('\\', "\\\\");
         std::fs::write(dir.join("data\\moved.json"), old.replace("IN", &here)).unwrap();
         let store = Store::new(dir.join("data"));
-        assert_eq!(store.undoable("E:\\", false), 1);
-        assert_eq!(store.undoable("E:\\", true), 0);
+        assert_eq!(store.undoable("E:\\", "", false), 1);
+        assert_eq!(store.undoable("E:\\", "", true), 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -472,7 +472,7 @@ fn folder(tree: &Tree, id: DirId, path: String, p: &Places) -> Thing {
         let gb = |b: u64| format!("{:.0} GB", b as f64 / (1u64 << 30) as f64);
         let each = d.total_waste / d.total_files.max(1) / 1024;
         (
-            format!("{what} Its files only hold {}. The other {} is lost because this drive rounds every file up, by about {each} KB each here.", gb(d.total_bytes - d.total_waste), gb(d.total_waste)),
+            format!("{what} Its files only hold {}. The other {} is lost because this drive rounds every file up, by about {each} KB each here.", gb(d.total_bytes.saturating_sub(d.total_waste)), gb(d.total_waste)),
             "Move it to one of your NTFS drives and most of the lost space comes back.".into(),
         )
     } else {

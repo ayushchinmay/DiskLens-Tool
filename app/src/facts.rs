@@ -19,9 +19,9 @@ pub struct Facts {
     pub offers: Vec<Candidate>,
 }
 
-/// What the facts were worked out from: each drive's letter, scan time and
-/// size, the user's own answers, and what they left out.
-type Basis = (Vec<(String, i64, u64)>, Answers, Vec<String>);
+/// What the facts were worked out from: each drive's letter and edition, the
+/// user's own answers, and what they left out.
+type Basis = (Vec<(String, u64)>, Answers, Vec<String>);
 
 #[derive(Default)]
 pub struct Kept(Mutex<Option<(Basis, Arc<Facts>)>>);
@@ -36,12 +36,13 @@ pub fn scans(store: &Store) -> Vec<(String, Arc<Scanned>)> {
 pub fn facts(store: &Store) -> Arc<Facts> {
     // Held throughout, so that many questions at once do the work only once.
     let mut kept = store.facts.0.lock().unwrap_or_else(|e| e.into_inner());
-    let scans = scans(store);
-    let size = |s: &Scanned| s.tree.dirs[0].total_bytes;
-    let drives = scans
-        .iter()
-        .map(|(root, s)| (root.clone(), s.info.scanned_at, size(s)))
-        .collect();
+    let (mut drives, mut scans) = (Vec::new(), Vec::new());
+    for (v, d) in store.connected() {
+        if let Some(s) = d.scanned {
+            drives.push((v.root.clone(), d.edition));
+            scans.push((v.root, s));
+        }
+    }
     let basis: Basis = (drives, store.answers(), store.left_out());
     if let Some((_, facts)) = kept.as_ref().filter(|k| k.0 == basis) {
         return facts.clone();
@@ -91,6 +92,12 @@ impl From<&App> for Who {
 impl Facts {
     /// The app whose folder this is in.
     pub fn owner(&self, path: &str) -> Option<&App> {
+        // Windows keeps these beside its folder.
+        const BESIDE: &[&str] = &["pagefile.sys", "swapfile.sys", "hiberfil.sys"];
+        let top = path.get(3..).unwrap_or("");
+        if BESIDE.iter().any(|n| n.eq_ignore_ascii_case(top)) {
+            return self.apps.iter().find(|a| a.kind == apps::Kind::Windows);
+        }
         let spots = self
             .apps
             .iter()

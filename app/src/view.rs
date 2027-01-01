@@ -31,7 +31,6 @@ const DEEPEST: u32 = 12;
 pub struct DriveView {
     root: String,
     label: String,
-    file_system: String,
     total: u64,
     free: u64,
     /// `idle`, `loading`, `waiting`, `scanning` or `refreshing`
@@ -42,8 +41,6 @@ pub struct DriveView {
     scanned_at: Option<i64>,
     /// A refresh needs to read only what changed.
     quick: bool,
-    counted: u64,
-    unreadable: usize,
     problem: Option<String>,
 }
 
@@ -187,12 +184,9 @@ pub fn drives(store: &Store) -> Vec<DriveView> {
                 work,
                 scanned_at: s.map(|s| s.info.scanned_at),
                 quick: d.trail.is_some(),
-                counted: s.map_or(0, |s| s.tree.dirs[0].total_bytes),
-                unreadable: s.map_or(0, |s| s.tree.unreadable()),
                 problem: d.problem,
                 label: label(&v),
                 root: v.root,
-                file_system: v.file_system,
                 total: v.total,
                 free: v.free,
             }
@@ -559,9 +553,6 @@ pub struct SpaceView {
     offers: Vec<OfferView>,
     bins: Vec<BinView>,
     things: Vec<ThingView>,
-    drives: Vec<Scope>,
-    /// The drive Windows is on.
-    system: String,
 }
 
 /// What one drive holds, or `None` if it has not been scanned.
@@ -610,7 +601,6 @@ pub struct ThingView {
     what: String,
     advice: String,
     inside: Vec<Peek>,
-    modified: i64,
 }
 
 pub fn space(store: &Store) -> SpaceView {
@@ -643,28 +633,19 @@ pub fn space(store: &Store) -> SpaceView {
         })
         .collect();
     let places = Places::of_this_pc();
-    let (mut things, mut bins, mut drives) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut things, mut bins) = (Vec::new(), Vec::new());
     for (v, d) in store.connected() {
         if let Some((bytes, items)) = recycle::bin(&v.root).filter(|b| b.1 > 0) {
             bins.push(BinView {
                 root: v.root.clone(),
                 bytes,
                 items,
-                undo: store.undoable(&v.root, false),
+                undo: store.undoable(&v.root, &v.id, false),
             });
         }
-        let Some(s) = d.scanned else {
-            drives.push(Scope {
-                root: v.root,
-                bytes: None,
-            });
-            continue;
-        };
-        things.extend(explain(&s.tree, &v.root, &places));
-        drives.push(Scope {
-            root: v.root,
-            bytes: Some(s.tree.dirs[0].total_bytes),
-        });
+        if let Some(s) = d.scanned {
+            things.extend(explain(&s.tree, &v.root, &places));
+        }
     }
     things.sort_by_key(|t| std::cmp::Reverse(t.bytes));
     let things = things
@@ -691,7 +672,6 @@ pub fn space(store: &Store) -> SpaceView {
                 .into_iter()
                 .map(|(name, bytes)| Peek { name, bytes })
                 .collect(),
-            modified: unix(t.newest),
         })
         .collect();
     SpaceView {
@@ -699,8 +679,6 @@ pub fn space(store: &Store) -> SpaceView {
         offers,
         bins,
         things,
-        drives,
-        system: places.windows.get(..3).unwrap_or("").to_uppercase(),
     }
 }
 
@@ -902,8 +880,6 @@ pub struct FreshRow {
     newest: i64,
     app: Option<Who>,
     tip: Option<String>,
-    /// In the temporary files folder.
-    temp: bool,
 }
 
 /// A comparison with one earlier scan.
@@ -1047,7 +1023,6 @@ fn fresh_view(
     let rows = rows.into_iter().map(|r| FreshRow {
         app: facts.who(&r.path),
         tip: fresh_tip(tree, root, &r),
-        temp: within(&r.path, &places.temp),
         newest: unix(r.newest),
         path: r.path,
         bytes: r.bytes,

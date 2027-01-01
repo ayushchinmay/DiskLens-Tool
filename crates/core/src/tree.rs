@@ -108,7 +108,8 @@ impl Tree {
     fn add_up(&mut self) {
         for d in &mut self.dirs {
             d.total_bytes = d.own_bytes;
-            d.total_waste = d.own_waste;
+            // Noted for every name of a file, though it counts at only one.
+            d.total_waste = d.own_waste.min(d.own_bytes);
             d.total_files = d.own_files as u64;
             d.newest = d.own_newest;
         }
@@ -253,6 +254,19 @@ impl Tree {
         })
     }
 
+    /// Every file with several names: which folder it counts in, its size, and
+    /// one entry for each name with the folder that name is in.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn links(
+        &self,
+    ) -> impl Iterator<Item = (impl Fn() -> DirId + '_, u64, &[(u64, DirId, u64)])> + '_ {
+        let all = self.linked.names.chunk_by(|a, b| a.0 == b.0);
+        all.filter(|same| same.len() > 1).map(|same| {
+            let owner = || crate::scan::counts_in(&self.dirs, &self.names, same);
+            (owner, same[0].2, same)
+        })
+    }
+
     /// Takes folders out of the totals after they have been removed from disk.
     pub fn forget(&mut self, ids: &[DirId]) {
         let mut gone = std::collections::HashSet::new();
@@ -305,6 +319,7 @@ impl Tree {
             d.own_files = d.own_files.saturating_sub(1);
             self.change(folder, |d| {
                 d.total_bytes = d.total_bytes.saturating_sub(bytes);
+                d.total_waste = d.total_waste.min(d.total_bytes);
                 d.total_files = d.total_files.saturating_sub(1);
             });
         }

@@ -34,8 +34,7 @@ const FILE: &str = "settings.json";
 
 impl Settings {
     pub fn load(data: &Path) -> Self {
-        let read = std::fs::read(data.join(FILE)).unwrap_or_default();
-        serde_json::from_slice(&read).unwrap_or_default()
+        load_json(data, FILE)
     }
 
     pub fn save(&self, data: &Path) -> Result<(), String> {
@@ -68,14 +67,32 @@ impl Settings {
     }
 }
 
-/// Written beside the old file first, so a crash can't lose it.
+/// Written beside the old file first, so a crash or a power cut can't lose it.
 pub fn save_json(data: &Path, name: &str, what: &impl Serialize) -> Result<(), String> {
+    use std::io::Write;
     let (file, new) = (data.join(name), data.join(format!("{name}.new")));
-    serde_json::to_vec_pretty(what)
-        .map_err(std::io::Error::from)
-        .and_then(|text| std::fs::write(&new, text))
-        .and_then(|_| std::fs::rename(&new, &file))
-        .map_err(|e| format!("That could not be saved: {e}"))
+    let save = || {
+        let text = serde_json::to_vec_pretty(what)?;
+        let mut f = std::fs::File::create(&new)?;
+        f.write_all(&text)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&new, &file)
+    };
+    save().map_err(|e: std::io::Error| format!("That could not be saved: {e}"))
+}
+
+/// Starts afresh if the file can't be read, and keeps what is in it beside the
+/// new one, since the next save would replace it.
+pub fn load_json<T: Default + serde::de::DeserializeOwned>(data: &Path, name: &str) -> T {
+    let file = data.join(name);
+    let Ok(read) = std::fs::read(&file) else {
+        return T::default();
+    };
+    serde_json::from_slice(&read).unwrap_or_else(|_| {
+        let _ = std::fs::rename(&file, data.join(format!("{name}.bad")));
+        T::default()
+    })
 }
 
 pub fn is_left_out(all: &[String], path: &str) -> bool {
@@ -206,6 +223,7 @@ mod tests {
         assert_eq!(Settings::load(&data).map, "rings");
         std::fs::write(data.join(FILE), "{").unwrap();
         assert_eq!(Settings::load(&data), Settings::default());
+        assert!(data.join("settings.json.bad").exists());
         std::fs::remove_dir_all(data).unwrap();
     }
 }

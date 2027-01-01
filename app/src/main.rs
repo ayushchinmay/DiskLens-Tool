@@ -24,6 +24,7 @@ type Shared<'a> = State<'a, Arc<Store>>;
 
 #[tauri::command(async)]
 fn drives(store: Shared) -> Vec<DriveView> {
+    store.inner().load_new();
     view::drives(&store)
 }
 
@@ -92,7 +93,7 @@ fn stop_cleaning(store: Shared) {
 
 /// Deletes the contents of these drives' Recycle Bins for good.
 #[tauri::command(async)]
-fn empty_bins(store: Shared, seen: Vec<(String, u64)>) -> Result<(), String> {
+fn empty_bins(store: Shared, seen: Vec<(String, u64, u64)>) -> Result<(), String> {
     store.empty_bins(&seen)
 }
 
@@ -312,6 +313,47 @@ fn colour_title_bar(window: &WebviewWindow, theme: Theme) {
     }
 }
 
+/// Says why there is no window, where a program without one can't print it.
+fn complain(why: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION};
+    let text = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+    let (why, title) = (text(why), text("DiskLens Tool"));
+    unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            why.as_ptr(),
+            title.as_ptr(),
+            MB_ICONINFORMATION,
+        )
+    };
+}
+
+fn could_not_start(why: &dyn std::fmt::Display) -> ! {
+    complain(&format!(
+        "DiskLens Tool could not start.\n\n{why}\n\nIt needs Microsoft Edge WebView2, which comes with Windows 11 and is a free download from Microsoft for Windows 10."
+    ));
+    std::process::exit(1)
+}
+
+/// Makes sure that only one copy uses these notes, since two would overwrite
+/// each other's. `None` if there is another one already.
+fn only_one(data: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const IN_USE: i32 = 32;
+    let mut how = std::fs::File::options();
+    how.write(true).create(true).truncate(false).share_mode(0);
+    // The last one may still be putting away what it was doing.
+    let start = std::time::Instant::now();
+    loop {
+        match how.open(data.join("open.lock")) {
+            Ok(f) => return Ok(Some(f)),
+            Err(e) if e.raw_os_error() != Some(IN_USE) => return Err(e),
+            Err(_) if start.elapsed().as_secs() >= 4 => return Ok(None),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+}
+
 fn main() {
     if fast::serve() {
         return;
@@ -362,50 +404,13 @@ fn main() {
         reveal
     ])
     .setup(|app| {
-        let data = match std::env::var_os("DISKLENS_DATA") {
-            Some(d) => d.into(),
-            None => app.path().local_data_dir()?.join("DiskLens"),
-        };
-        std::fs::create_dir_all(&data)?;
-        let store = Arc::new(Store::new(data.clone()));
-        store.load_saved();
-        let chosen = theme_of(&store.settings());
-        app.manage(store);
-        // Most of the screen, because the map says more the bigger it is.
-        let (w, h) = app.primary_monitor()?.map_or((1240.0, 800.0), |m| {
-            let s = m.size().to_logical::<f64>(m.scale_factor());
-            (
-                (s.width * 0.88).clamp(820.0, 1560.0),
-                (s.height * 0.86).clamp(520.0, 980.0),
-            )
-        });
-        let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-            .title("DiskLens Tool")
-            .inner_size(w, h)
-            .center()
-            .min_inner_size(820.0, 520.0)
-            .data_directory(data.join("window"))
-            .theme(chosen)
-            // Ctrl+R would load the page again and hide a clean-up in progress.
-            .browser_accelerator_keys(false)
-            .visible(false)
-            .build()?;
-        let theme = window.theme().unwrap_or(Theme::Light);
-        let ([r, g, b], _) = page_colours(theme);
-        // Avoids a white flash before the page has drawn.
-        let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
-        colour_title_bar(&window, theme);
-        let titled = window.clone();
-        window.on_window_event(move |event| {
-            if let WindowEvent::ThemeChanged(theme) = event {
-                colour_title_bar(&titled, *theme);
-            }
-        });
-        window.show()?;
+        if let Err(e) = set_up(app) {
+            could_not_start(&e);
+        }
         Ok(())
     })
     .build(tauri::generate_context!())
-    .expect("DiskLens Tool could not start")
+    .unwrap_or_else(|e| could_not_start(&e))
     .run(|app, event| {
         if let tauri::RunEvent::Exit = event {
             app.state::<Arc<Store>>().close();
@@ -413,9 +418,69 @@ fn main() {
     });
 }
 
+fn set_up(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let data = match std::env::var_os("DISKLENS_DATA") {
+        Some(d) => d.into(),
+        None => app.path().local_data_dir()?.join("DiskLens"),
+    };
+    std::fs::create_dir_all(&data)?;
+    let Some(lock) = only_one(&data)? else {
+        complain("DiskLens Tool is already open. Look for it on the taskbar.");
+        std::process::exit(0);
+    };
+    app.manage(lock);
+    let store = Arc::new(Store::new(data.clone()));
+    store.load_saved();
+    let chosen = theme_of(&store.settings());
+    app.manage(store);
+    // Most of the screen, because the map says more the bigger it is.
+    let (w, h) = app.primary_monitor()?.map_or((1240.0, 800.0), |m| {
+        let s = m.size().to_logical::<f64>(m.scale_factor());
+        (
+            (s.width * 0.88).clamp(820.0, 1560.0),
+            (s.height * 0.86).clamp(520.0, 980.0),
+        )
+    });
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        .title("DiskLens Tool")
+        .inner_size(w, h)
+        .center()
+        .min_inner_size(820.0, 520.0)
+        .data_directory(data.join("window"))
+        .theme(chosen)
+        // Ctrl+R would load the page again and hide a clean-up in progress.
+        .browser_accelerator_keys(false)
+        .visible(false)
+        .build()?;
+    let theme = window.theme().unwrap_or(Theme::Light);
+    let ([r, g, b], _) = page_colours(theme);
+    // Avoids a white flash before the page has drawn.
+    let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+    colour_title_bar(&window, theme);
+    let titled = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::ThemeChanged(theme) = event {
+            colour_title_bar(&titled, *theme);
+        }
+    });
+    window.show()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_copy_uses_the_same_notes() {
+        let data = std::env::temp_dir().join(format!("disklens-one-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let first = only_one(&data).unwrap();
+        assert!(first.is_some() && only_one(&data).unwrap().is_none());
+        drop(first);
+        assert!(only_one(&data).unwrap().is_some(), "also after a crash");
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn saved_lists_never_replace_a_file() {

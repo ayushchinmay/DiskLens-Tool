@@ -10,12 +10,14 @@
 use disklens_core::index::{self, ScanInfo};
 use disklens_core::table::{self, TableError};
 use disklens_core::{volume, win, Progress, Tree, Volume};
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::*;
 use windows_sys::Win32::Security::Cryptography::*;
@@ -30,11 +32,16 @@ use windows_sys::Win32::UI::Shell::*;
 const FLAG: &str = "--read-file-tables";
 const PIPE: &str = r"\\.\pipe\disklens-";
 
+/// In place of a drive letter: stop reading the one you are at.
+const STOP: u8 = 0;
+
 const PROGRESS: u8 = 1;
 const TREE: u8 = 2;
 const PROBLEM: u8 = 3;
 /// More than any drive's folders could take up.
 const MOST: u32 = 2 << 30;
+/// How long the helper gets to stop when asked.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Fault {
@@ -65,6 +72,8 @@ pub struct Helper {
     process: Owned,
     /// Signalled when a read or write on the pipe is done.
     event: Owned,
+    /// It did not stop when asked, so its next words could be about anything.
+    lost: Cell<bool>,
 }
 
 impl Helper {
@@ -86,6 +95,7 @@ impl Helper {
             pipe,
             process,
             event,
+            lost: Cell::new(false),
         };
         h.meet()?;
         Ok(h)
@@ -93,8 +103,7 @@ impl Helper {
 
     /// Waits for the helper to call, and makes sure that it is the helper.
     fn meet(&self) -> Result<(), Fault> {
-        let never = Progress::default();
-        self.wait(&never, |o| unsafe { ConnectNamedPipe(self.pipe.0, o) })?;
+        self.wait(&|| false, |o| unsafe { ConnectNamedPipe(self.pipe.0, o) })?;
         let mut who = 0;
         let known = unsafe { GetNamedPipeClientProcessId(self.pipe.0, &mut who) } != 0;
         if !known || who != unsafe { GetProcessId(self.process.0) } {
@@ -103,15 +112,15 @@ impl Helper {
         Ok(())
     }
 
-    /// Starts something on the pipe and waits until it is done. Returns how
-    /// many bytes went through.
+    /// Starts something on the pipe and waits until it is done, or until
+    /// `give_up`. Returns how many bytes went through.
     fn wait(
         &self,
-        progress: &Progress,
+        give_up: &dyn Fn() -> bool,
         start: impl FnOnce(*mut OVERLAPPED) -> i32,
     ) -> Result<u32, Fault> {
         // Here as well, since news can come in faster than the wait below ends.
-        if progress.cancel.load(Relaxed) {
+        if give_up() {
             return Err(Fault::Cancelled);
         }
         unsafe {
@@ -129,7 +138,7 @@ impl Helper {
             let stop = loop {
                 match WaitForMultipleObjects(2, both.as_ptr(), 0, 150) {
                     WAIT_OBJECT_0 => break None,
-                    WAIT_TIMEOUT if progress.cancel.load(Relaxed) => break Some(Fault::Cancelled),
+                    WAIT_TIMEOUT if give_up() => break Some(Fault::Cancelled),
                     WAIT_TIMEOUT => {}
                     // It ended, maybe with its last words still in the pipe.
                     _ if WaitForSingleObject(self.event.0, 300) == WAIT_OBJECT_0 => break None,
@@ -150,12 +159,12 @@ impl Helper {
         }
     }
 
-    fn take(&self, progress: &Progress, out: &mut [u8]) -> Result<(), Fault> {
+    fn take(&self, give_up: &dyn Fn() -> bool, out: &mut [u8]) -> Result<(), Fault> {
         let mut done = 0;
         while done < out.len() {
             let rest = &mut out[done..];
             let most = rest.len().min(1 << 20) as u32;
-            let n = self.wait(progress, |o| unsafe {
+            let n = self.wait(give_up, |o| unsafe {
                 ReadFile(self.pipe.0, rest.as_mut_ptr(), most, null_mut(), o)
             })?;
             if n == 0 {
@@ -166,21 +175,53 @@ impl Helper {
         Ok(())
     }
 
-    /// Reads one drive's table.
+    fn say(&self, word: u8) -> Result<(), Fault> {
+        self.wait(&|| false, |o| unsafe {
+            WriteFile(self.pipe.0, &word, 1, null_mut(), o)
+        })
+        .map(|_| ())
+    }
+
+    /// Reads one drive's table. If the user stops it, the helper is told and
+    /// heard out, so that it can go on with the next drive.
     pub fn read(&self, root: &str, progress: &Progress) -> Result<Tree, Fault> {
-        let letter = root.as_bytes().first().copied().unwrap_or(0);
-        self.wait(progress, |o| unsafe {
-            WriteFile(self.pipe.0, &letter, 1, null_mut(), o)
-        })?;
+        if self.lost.get() {
+            return Err(Fault::Failed("The scan stopped early.".into()));
+        }
+        let told: Cell<Option<Instant>> = Cell::new(None);
+        let give_up = || told.get().is_some_and(|at| at.elapsed() > PATIENCE);
+        self.say(root.as_bytes().first().copied().unwrap_or(b'?'))?;
+        let got = self.listen(root, progress, &told, &give_up);
+        match got {
+            Err(Fault::Cancelled) => {
+                self.lost.set(true);
+                got
+            }
+            _ if told.get().is_some() => Err(Fault::Cancelled),
+            _ => got,
+        }
+    }
+
+    fn listen(
+        &self,
+        root: &str,
+        progress: &Progress,
+        told: &Cell<Option<Instant>>,
+        give_up: &dyn Fn() -> bool,
+    ) -> Result<Tree, Fault> {
         loop {
+            if progress.cancel.load(Relaxed) && told.get().is_none() {
+                told.set(Some(Instant::now()));
+                self.say(STOP)?;
+            }
             let mut head = [0u8; 5];
-            self.take(progress, &mut head)?;
+            self.take(give_up, &mut head)?;
             let len = u32::from_le_bytes(head[1..].try_into().unwrap());
             if len > MOST {
                 return Err(Fault::Failed("The answer made no sense.".into()));
             }
             let mut body = vec![0u8; len as usize];
-            self.take(progress, &mut body)?;
+            self.take(give_up, &mut body)?;
             match head[0] {
                 PROGRESS if len == 24 => {
                     let n = |i: usize| u64::from_le_bytes(body[i..i + 8].try_into().unwrap());
@@ -298,6 +339,10 @@ type Reader = fn(&Volume, usize, &Progress) -> Result<Tree, TableError>;
 fn answer(mut pipe: std::fs::File, read: Reader) -> std::io::Result<()> {
     let mut letter = [0u8];
     while pipe.read_exact(&mut letter).is_ok() {
+        // Asked to stop just after it was done.
+        if letter[0] == STOP {
+            continue;
+        }
         let root = format!("{}:\\", letter[0] as char);
         let progress = Arc::new(Progress::default());
         let got = match volume::volume(&root).filter(|_| letter[0].is_ascii_uppercase()) {
@@ -313,8 +358,11 @@ fn answer(mut pipe: std::fs::File, read: Reader) -> std::io::Result<()> {
                         .iter()
                         .flat_map(|n| n.load(Relaxed).to_le_bytes())
                         .collect();
+                    if asked_to_stop(&mut pipe) {
+                        progress.cancel.store(true, Relaxed);
+                    }
                     if let Err(e) = say(&mut pipe, PROGRESS, &now) {
-                        // The window is gone, or the user pressed Stop.
+                        // The window is gone.
                         progress.cancel.store(true, Relaxed);
                         let _ = work.join();
                         return Err(e);
@@ -337,6 +385,15 @@ fn answer(mut pipe: std::fs::File, read: Reader) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The only thing the window says while the helper is at work.
+fn asked_to_stop(pipe: &mut std::fs::File) -> bool {
+    let mut waiting = 0;
+    let handle = pipe.as_raw_handle() as HANDLE;
+    let none = null_mut();
+    let ok = unsafe { PeekNamedPipe(handle, none, 0, null_mut(), &mut waiting, null_mut()) };
+    ok != 0 && waiting > 0 && pipe.read_exact(&mut [0u8]).is_ok()
+}
+
 fn say(pipe: &mut std::fs::File, kind: u8, body: &[u8]) -> std::io::Result<()> {
     let mut head = [kind, 0, 0, 0, 0];
     head[1..].copy_from_slice(&(body.len() as u32).to_le_bytes());
@@ -356,6 +413,7 @@ mod tests {
             pipe: make_pipe(&name).unwrap(),
             process: Owned(unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, GetCurrentProcessId()) }),
             event: Owned(unsafe { CreateEventW(null(), 1, 0, null()) }),
+            lost: Cell::new(false),
         };
         std::thread::spawn(move || {
             let pipe = std::fs::File::options().read(true).write(true).open(name);
@@ -398,10 +456,21 @@ mod tests {
         assert!(matches!(h.read("C:\\", &p).unwrap_err(), Fault::Failed(_)));
     }
 
+    fn cancel_soon(p: &Arc<Progress>) {
+        let q = p.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            q.cancel.store(true, Relaxed);
+        });
+    }
+
     #[test]
-    fn stopping_ends_both() {
+    fn stopping_one_drive_leaves_the_others_alone() {
         static ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let h = pair("stop", |_, _, p| {
+        let h = pair("stop", |v, n, p| {
+            if ENDED.load(Relaxed) {
+                return some_tree(v, n, p);
+            }
             while !p.cancel.load(Relaxed) {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -409,15 +478,24 @@ mod tests {
             Err(TableError::Cancelled)
         });
         let p = Arc::new(Progress::default());
-        let q = p.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            q.cancel.store(true, Relaxed);
-        });
+        cancel_soon(&p);
         assert_eq!(h.read("C:\\", &p).unwrap_err(), Fault::Cancelled);
-        drop(h);
-        std::thread::sleep(Duration::from_millis(400));
         assert!(ENDED.load(Relaxed));
+        // The same helper, asked for another drive.
+        let t = h.read("C:\\", &Progress::default()).unwrap();
+        assert!(t.dirs.len() > 1);
+    }
+
+    #[test]
+    fn a_helper_that_will_not_stop_is_given_up() {
+        let h = pair("stuck", |_, _, _| loop {
+            std::thread::sleep(Duration::from_secs(1));
+        });
+        let p = Arc::new(Progress::default());
+        cancel_soon(&p);
+        assert_eq!(h.read("C:\\", &p).unwrap_err(), Fault::Cancelled);
+        let next = h.read("C:\\", &Progress::default());
+        assert!(matches!(next.unwrap_err(), Fault::Failed(_)));
     }
 
     #[test]
@@ -432,6 +510,7 @@ mod tests {
             pipe: make_pipe(&name).unwrap(),
             process: Owned(unsafe { OpenProcess(PROCESS_ALL_ACCESS, 0, other.id()) }),
             event: Owned(unsafe { CreateEventW(null(), 1, 0, null()) }),
+            lost: Cell::new(false),
         };
         // This test is not the program that was started.
         let _pipe = std::fs::File::options()

@@ -569,6 +569,10 @@ fn folders_to_reread(shared: &Shared, file: u64) -> Vec<Job> {
 
 /// Space used, and the length of the contents.
 fn size_on_disk(e: &win::RawEntry, folder: &Handle, writing: bool) -> (u64, u64) {
+    // Asking about a link would answer for what it points to.
+    if e.is_link() {
+        return (e.allocated, e.length);
+    }
     let shrunken = e.needs_exact_size();
     if shrunken || writing || e.allocated >= HUGE_FILE {
         if let Some((bytes, length)) = win::child_size(folder, e.name, shrunken) {
@@ -747,6 +751,7 @@ pub(crate) fn count_once(
     ids.sort_unstable();
     let mut owners: HashMap<u64, DirId> = HashMap::new();
     let mut keys: HashMap<DirId, (bool, Vec<u16>)> = HashMap::new();
+    let mut right: HashMap<u64, u64> = HashMap::new();
     let mut from = 0;
     while from < ids.len() {
         let mut to = from + 1;
@@ -758,6 +763,7 @@ pub(crate) fn count_once(
             if same.iter().any(|n| n.2 != same[0].2) {
                 let most = same.iter().map(|n| n.2).max().unwrap();
                 let bytes = ask(same[0].0).unwrap_or(most);
+                right.insert(same[0].0, bytes);
                 for n in same.iter_mut() {
                     let own = &mut dirs[n.1 as usize].own_bytes;
                     *own = own.saturating_sub(n.2) + bytes;
@@ -785,7 +791,9 @@ pub(crate) fn count_once(
         from = to;
     }
     let mut seen = HashSet::new();
-    files.retain(|f| {
+    files.retain_mut(|f| {
+        // Each name can carry a size from another day.
+        f.bytes = right.get(&f.id).copied().unwrap_or(f.bytes);
         let counts = match owners.get(&f.id) {
             Some(&owner) => f.parent == owner && seen.insert(f.id),
             None => true,
@@ -796,6 +804,12 @@ pub(crate) fn count_once(
         counts
     });
     linked
+}
+
+/// Which folder a file with several names counts in.
+pub(crate) fn counts_in(dirs: &[Dir], names: &[u16], same: &[(u64, DirId, u64)]) -> DirId {
+    let all = same.iter().map(|n| n.1);
+    all.min_by_key(|&d| sort_key(dirs, names, d)).unwrap()
 }
 
 /// Windows keeps a store of its own files in WinSxS and links them out to

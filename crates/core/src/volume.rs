@@ -58,7 +58,9 @@ pub fn list_volumes() -> Vec<Volume> {
 pub fn volume(root: &str) -> Option<Volume> {
     let wroot: Vec<u16> = wide(root).into_iter().chain([0]).collect();
     unsafe {
-        if !matches!(GetDriveTypeW(wroot.as_ptr()), DRIVE_FIXED | DRIVE_REMOVABLE) {
+        if !matches!(GetDriveTypeW(wroot.as_ptr()), DRIVE_FIXED | DRIVE_REMOVABLE)
+            || stands_for_a_folder(&root[..2])
+        {
             return None;
         }
         // No "insert a disk" pop-ups for empty readers.
@@ -81,14 +83,9 @@ pub fn volume(root: &str) -> Option<Volume> {
         if ok == 0 || sized == 0 {
             return None;
         }
-        let mut guid = [0u16; 64];
-        let id = if GetVolumeNameForVolumeMountPointW(wroot.as_ptr(), guid.as_mut_ptr(), 64) != 0 {
-            text(&guid)
-                .chars()
-                .filter(|c| c.is_ascii_hexdigit())
-                .collect()
-        } else {
-            format!("serial{serial:08x}")
+        let id = match name_of(root) {
+            Some(name) => name.chars().filter(|c| c.is_ascii_hexdigit()).collect(),
+            None => format!("serial{serial:08x}"),
         };
         let (disk, spinning) = device(&root[..2]);
         Some(Volume {
@@ -102,6 +99,24 @@ pub fn volume(root: &str) -> Option<Volume> {
             spinning,
         })
     }
+}
+
+/// Windows' own name for a drive, such as `\\?\Volume{1234}\`.
+pub(crate) fn name_of(root: &str) -> Option<String> {
+    let root: Vec<u16> = wide(root).into_iter().chain([0]).collect();
+    let mut name = [0u16; 64];
+    let ok =
+        unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), 64) } != 0;
+    ok.then(|| text(&name))
+}
+
+/// A letter given to a folder with `subst`. What is on it already counts on
+/// the drive that folder is on.
+fn stands_for_a_folder(letter: &str) -> bool {
+    let name: Vec<u16> = wide(letter).into_iter().chain([0]).collect();
+    let mut target = [0u16; 1024];
+    let n = unsafe { QueryDosDeviceW(name.as_ptr(), target.as_mut_ptr(), 1024) };
+    n > 0 && text(&target).starts_with("\\??\\")
 }
 
 fn text(buf: &[u16]) -> String {

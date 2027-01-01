@@ -331,6 +331,11 @@ fn until_nul(text: &[u16]) -> String {
     String::from_utf16_lossy(&text[..end])
 }
 
+/// A number from the user's own settings in the registry.
+pub(crate) fn user_number(path: &str, name: &str) -> Option<u32> {
+    Key::open(HKEY_CURRENT_USER, path, 0)?.number(name)
+}
+
 struct Key(HKEY);
 
 impl Key {
