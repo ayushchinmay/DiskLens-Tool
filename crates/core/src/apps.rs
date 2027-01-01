@@ -56,6 +56,9 @@ pub struct Spot {
     pub bytes: u64,
     pub role: Role,
     pub how: How,
+    /// All of it is this app's. Otherwise it may hold things of others too,
+    /// such as a folder named after the maker.
+    pub own: bool,
     /// Last change inside, in Windows file time.
     pub newest: i64,
 }
@@ -67,8 +70,8 @@ pub struct App {
     pub kind: Kind,
     /// What the row covers, when it is a maker's whole set of apps.
     pub parts: Vec<String>,
-    /// Steam's number, for a link to the game in Steam.
-    pub steam_id: String,
+    /// Everything installed that this covers.
+    pub items: Vec<Installed>,
     /// Where its picture may be found, best first, for [`crate::icon`].
     pub icons: Vec<String>,
     pub spots: Vec<Spot>,
@@ -230,6 +233,58 @@ fn folder_keys(name: &str) -> Vec<String> {
     out
 }
 
+/// What really is one app's own folder, out of what was recorded for it.
+/// That can be far too wide, or only point at a helper.
+pub(crate) fn its_own(folder: &str, p: &Places) -> Option<String> {
+    const NOT_ITS_OWN: &[&str] = &[
+        "\\package cache",
+        "\\common files",
+        "\\steam\\games",
+        "\\user data",
+        "\\installshield",
+        "\\installer information",
+        "\\difx",
+        "\\microsoft\\edgewebview",
+    ];
+
+    let low = folder.to_lowercase();
+    if low.get(1..3) != Some(":\\")
+        || within(folder, &p.windows)
+        || NOT_ITS_OWN.iter().any(|n| low.contains(n))
+    {
+        return None;
+    }
+    let mut at = folder.trim_end_matches('\\').to_string();
+    // `App\bin` and `App\Application` are parts of `App`.
+    while let Some((up, leaf)) = crate::clean::split(&at) {
+        let part = GENERIC.contains(&key(leaf).as_str());
+        if !part || up.len() <= 3 {
+            break;
+        }
+        at = up.to_string();
+    }
+    let wide = [&p.home, &p.local, &p.roaming, &p.program_data, &p.documents];
+    let too_wide = at.len() <= 3
+        || wide.iter().any(|w| within(w, &at))
+        || p.programs.iter().any(|w| within(w, &at))
+        || at.eq_ignore_ascii_case(&format!("{}\\Programs", p.local));
+    (!too_wide).then_some(at)
+}
+
+/// The names an installed app and its folders go by.
+pub(crate) fn names_of(a: &Installed) -> Vec<String> {
+    let mine = key(&plain_name(&a.name));
+    let mut keys = vec![mine.clone(), no_end_digits(&mine).to_string()];
+    if let Some(short) = mine.strip_prefix(&maker_key(&a.maker)) {
+        if short.len() >= 4 {
+            keys.extend([short.to_string(), no_end_digits(short).to_string()]);
+        }
+    }
+    keys.extend(a.also.iter().map(|s| key(s)).filter(|k| k.len() >= 4));
+    keys.retain(|k| useful(k));
+    keys
+}
+
 // ---- owners ----
 
 struct Owner {
@@ -237,9 +292,11 @@ struct Owner {
     maker: String,
     kind: Kind,
     parts: Vec<String>,
+    items: Vec<Installed>,
     keys: Vec<String>,
+    /// One of the keys that only its maker goes by.
+    lent: String,
     packages: Vec<String>,
-    steam_id: String,
     icons: Vec<String>,
 }
 
@@ -248,6 +305,7 @@ struct Found {
     owner: usize,
     role: Role,
     how: How,
+    own: bool,
     at: (usize, DirId),
 }
 
@@ -276,9 +334,10 @@ impl Book<'_> {
             maker: maker.to_string(),
             kind,
             parts: Vec::new(),
+            items: Vec::new(),
             keys: Vec::new(),
+            lent: String::new(),
             packages: Vec::new(),
-            steam_id: String::new(),
             icons: Vec::new(),
         });
         n
@@ -325,13 +384,13 @@ impl Book<'_> {
             // Steam also lists shared parts of itself as if they were games.
             if matches!(a.source, Source::Steam | Source::Epic) && known.is_none() {
                 o.kind = Kind::Game;
-                o.steam_id = a.steam_id.clone();
             }
             if o.kind == Kind::Windows {
                 o.packages
                     .extend((!a.package.is_empty()).then(|| a.package.to_lowercase()));
                 continue;
             }
+            o.items.push(a.clone());
             if o.maker.is_empty() {
                 o.maker = a.maker.clone();
             }
@@ -343,12 +402,8 @@ impl Book<'_> {
             if !o.parts.contains(&name) {
                 o.parts.push(name);
             }
-            let mut keys = vec![mine.clone(), no_end_digits(&mine).to_string()];
-            if let Some(short) = mine.strip_prefix(&maker).filter(|s| s.len() >= 4) {
-                keys.extend([short.to_string(), no_end_digits(short).to_string()]);
-            }
-            keys.extend(a.also.iter().map(|s| key(s)).filter(|k| k.len() >= 4));
-            keys.retain(|k| useful(k) && !o.keys.contains(k));
+            let mut keys = names_of(a);
+            keys.retain(|k| !o.keys.contains(k));
             o.keys.extend(keys);
             o.packages
                 .extend((!a.package.is_empty()).then(|| a.package.to_lowercase()));
@@ -363,7 +418,11 @@ impl Book<'_> {
         }
         for (m, who) in made {
             if let [only] = who[..] {
-                self.owners[only].keys.push(m);
+                let o = &mut self.owners[only];
+                if !o.keys.contains(&m) {
+                    o.lent = m.clone();
+                    o.keys.push(m);
+                }
             }
         }
     }
@@ -424,51 +483,22 @@ impl Book<'_> {
         })
     }
 
-    /// Recorded folders can be far too wide, or only point at a helper. Keeps
-    /// what really is one app's own folder.
     fn sane(&self, folder: &str) -> Option<String> {
-        const NOT_ITS_OWN: &[&str] = &[
-            "\\package cache",
-            "\\common files",
-            "\\steam\\games",
-            "\\user data",
-            "\\installshield",
-            "\\installer information",
-            "\\difx",
-            "\\microsoft\\edgewebview",
-        ];
-        let p = self.places;
-        let low = folder.to_lowercase();
-        if low.get(1..3) != Some(":\\")
-            || within(folder, &p.windows)
-            || NOT_ITS_OWN.iter().any(|n| low.contains(n))
-        {
-            return None;
-        }
-        let mut at = folder.trim_end_matches('\\').to_string();
-        // `App\bin` and `App\Application` are parts of `App`.
-        while let Some((up, leaf)) = crate::clean::split(&at) {
-            let part = GENERIC.contains(&key(leaf).as_str());
-            if !part || up.len() <= 3 {
-                break;
-            }
-            at = up.to_string();
-        }
-        let wide = [&p.home, &p.local, &p.roaming, &p.program_data, &p.documents];
-        let too_wide = at.len() <= 3
-            || wide.iter().any(|w| within(w, &at))
-            || p.programs.iter().any(|w| within(w, &at))
-            || at.eq_ignore_ascii_case(&format!("{}\\Programs", p.local));
-        (!too_wide).then_some(at)
+        its_own(folder, self.places)
     }
 
     fn put(&mut self, path: String, owner: usize, role: Role, how: How) {
+        self.put_as(path, owner, role, how, true);
+    }
+
+    fn put_as(&mut self, path: String, owner: usize, role: Role, how: How, own: bool) {
         let Some(at) = self.find(&path) else { return };
         let found = Found {
             path: path_now(self.scans[at.0].1, at.1, self.scans[at.0].0),
             owner,
             role,
             how,
+            own,
             at,
         };
         let leaf = folder_keys(path.rsplit('\\').next().unwrap_or(""));
@@ -539,9 +569,14 @@ impl Book<'_> {
     }
 
     fn walk_shelves(&mut self) {
-        for (shelf, role) in self.shelves() {
-            for name in self.inside(&shelf) {
-                self.place(&shelf, &name, role, true);
+        let shelves = self.shelves();
+        for (shelf, role) in &shelves {
+            for name in self.inside(shelf) {
+                // `Local\Programs` is a shelf on another one, and nobody's own.
+                let path = join(shelf, &name);
+                if !shelves.iter().any(|s| s.0.eq_ignore_ascii_case(&path)) {
+                    self.place(shelf, &name, *role, true);
+                }
             }
         }
         let p = self.places;
@@ -611,14 +646,14 @@ impl Book<'_> {
             return self.open(&path, name, role);
         }
         let keys = folder_keys(name);
-        if let Some((n, how)) = self.named(&keys, sure) {
+        if let Some((n, how, own)) = self.named(&keys, sure) {
             if plain.starts_with("wsl") {
                 // Docker keeps its virtual disk in here too.
                 for child in self.inside(&path) {
                     self.place(&path, &child, role, false);
                 }
             }
-            return self.put(path, n, role, how);
+            return self.put_as(path, n, role, how, own);
         }
         if !sure {
             return;
@@ -633,7 +668,7 @@ impl Book<'_> {
             .collect();
         if inside.len() == 1 && !in_appdata {
             let n = *inside.iter().next().unwrap();
-            return self.put(path, n, role, How::Recorded);
+            return self.put_as(path, n, role, How::Recorded, false);
         }
         // `Studio\Game`: the maker means nothing here, but the game does.
         let children = self.inside(&path);
@@ -646,7 +681,7 @@ impl Book<'_> {
         hits.retain(|&n| self.owners[n].kind != Kind::Windows);
         if hits.len() == 1 && children.len() <= 3 {
             let n = *hits.iter().next().unwrap();
-            return self.put(path, n, role, How::Name);
+            return self.put_as(path, n, role, How::Name, false);
         }
         let n = self.unknown(name, &keys);
         self.put(path, n, role, How::None);
@@ -670,8 +705,9 @@ impl Book<'_> {
         n
     }
 
-    /// The owner that goes by one of these names.
-    fn named(&mut self, keys: &[String], sure: bool) -> Option<(usize, How)> {
+    /// The owner that goes by one of these names, and whether that says enough
+    /// to call all of the folder its own.
+    fn named(&mut self, keys: &[String], sure: bool) -> Option<(usize, How, bool)> {
         for k in keys {
             if let Some(known) = KNOWN.iter().find(|n| n.owns(k)) {
                 // Common words only count where apps keep their folders.
@@ -689,12 +725,12 @@ impl Book<'_> {
                     }
                     None => continue,
                 };
-                return Some((n, How::Rule));
+                return Some((n, How::Rule, true));
             }
             let listed = |o: &Owner| !matches!(o.kind, Kind::Unknown | Kind::Windows);
             let exact = |o: &Owner| listed(o) && o.keys.contains(k);
             if let Some(n) = self.owners.iter().position(exact) {
-                return Some((n, How::Name));
+                return Some((n, How::Name, self.owners[n].lent != *k));
             }
             // `GoogleEarth` belongs to `Google Earth Pro`.
             if sure && k.len() >= 6 && !BROAD.iter().any(|b| k.starts_with(b)) {
@@ -704,7 +740,10 @@ impl Book<'_> {
                 };
                 let mut hits = self.owners.iter().enumerate().filter(|(_, o)| near(o));
                 if let (Some((n, _)), None) = (hits.next(), hits.next()) {
-                    return Some((n, How::Name));
+                    // `Cool-updater` is as good as `Cool`.
+                    let o = &self.owners[n];
+                    let own = keys.iter().any(|k| o.keys.contains(k) && o.lent != *k);
+                    return Some((n, How::Name, own));
                 }
             }
         }
@@ -723,8 +762,8 @@ impl Book<'_> {
             for k in folder_keys(&child) {
                 keys.extend([format!("{maker}{k}"), k]);
             }
-            if let Some((n, how)) = self.named(&keys, false) {
-                self.put(join(path, &child), n, role, how);
+            if let Some((n, how, own)) = self.named(&keys, false) {
+                self.put_as(join(path, &child), n, role, how, own);
             }
         }
         let n = match maker.as_str() {
@@ -765,11 +804,11 @@ impl Book<'_> {
 
     fn place_as(&mut self, path: String, name: &str) {
         let keys = folder_keys(name);
-        let (n, how) = match self.named(&keys, true) {
+        let (n, how, own) = match self.named(&keys, true) {
             Some(hit) => hit,
-            None => (self.unknown(name, &keys), How::None),
+            None => (self.unknown(name, &keys), How::None, true),
         };
-        self.put(path, n, Role::Data, how);
+        self.put_as(path, n, Role::Data, how, own);
     }
 
     /// Games no launcher mentions any more, and Xbox games.
@@ -790,7 +829,7 @@ impl Book<'_> {
                         continue;
                     }
                     let n = match self.named(&folder_keys(&name), false) {
-                        Some((n, _)) => n,
+                        Some((n, ..)) => n,
                         None if xbox => self.owner(&name, "", Kind::Game),
                         None => self.unknown(&name, &folder_keys(&name)),
                     };
@@ -825,7 +864,7 @@ impl Book<'_> {
                 maker: o.maker.clone(),
                 kind: o.kind,
                 parts: o.parts.clone(),
-                steam_id: o.steam_id.clone(),
+                items: o.items.clone(),
                 icons: o.icons.clone(),
                 spots: Vec::new(),
                 bytes: 0,
@@ -870,6 +909,7 @@ impl Book<'_> {
                 bytes: left[i],
                 role: f.role,
                 how: f.how,
+                own: f.own,
                 newest,
             });
         }

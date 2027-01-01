@@ -26,6 +26,13 @@ type Basis = (Vec<(String, u64)>, Answers, Vec<String>);
 #[derive(Default)]
 pub struct Kept(Mutex<Option<(Basis, Arc<Facts>)>>);
 
+impl Kept {
+    /// Works it out anew next time, such as after an app was uninstalled.
+    pub fn clear(&self) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 /// Scanned drives that are connected, with the letter each has now.
 pub fn scans(store: &Store) -> Vec<(String, Arc<Scanned>)> {
     let all = store.connected().into_iter();

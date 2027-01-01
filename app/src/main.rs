@@ -2,7 +2,9 @@
 //! The DiskLens window. It can change a drive in two ways only, both started
 //! and confirmed by the user: moving offered items to the Recycle Bin, and
 //! emptying the bin. The window names an offer by number, never by path. That
-//! goes for files with a copy too.
+//! goes for files with a copy and for what an app left behind too.
+//!
+//! It can also start an app's own uninstaller, which Windows has on its list.
 
 mod copies;
 mod facts;
@@ -11,6 +13,7 @@ mod files;
 mod past;
 mod settings;
 mod store;
+mod uninstall;
 mod view;
 
 use settings::Settings;
@@ -203,13 +206,29 @@ fn icon(sources: Vec<String>, name: String, size: u32) -> tauri::ipc::Response {
     tauri::ipc::Response::new(out)
 }
 
-/// Shows a game in Steam, where it can be uninstalled.
+/// Starts whatever uninstalls an app, after the user confirmed it. `item` is a
+/// token from the Apps page. [`uninstalling`] says how it goes.
 #[tauri::command(async)]
-fn open_steam(id: &str) -> Result<(), String> {
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("Unknown game.".into());
-    }
-    start(&format!("steam://nav/games/details/{id}"))
+fn uninstall(window: WebviewWindow, store: Shared, item: &str) -> Result<u64, String> {
+    let owner = window.hwnd().map_or(0, |h| h.0 as isize);
+    uninstall::start(&store, item, owner)
+}
+
+#[tauri::command(async)]
+fn uninstalling(store: Shared, number: u64) -> Result<uninstall::State, String> {
+    uninstall::state(&store, number)
+}
+
+#[tauri::command(async)]
+fn left_behind(store: Shared, number: u64) -> Result<Vec<uninstall::LeftView>, String> {
+    uninstall::left_behind(store.inner(), number)
+}
+
+/// Moves what an app left behind to the Recycle Bin, each named by its place in
+/// the list from [`left_behind`].
+#[tauri::command(async)]
+fn clear_left(store: Shared, number: u64, chosen: Vec<usize>) -> Result<(), String> {
+    uninstall::clear(store.inner(), number, &chosen)
 }
 
 /// Opens one of Windows' own pages.
@@ -219,7 +238,6 @@ fn open_windows(page: &str) -> Result<(), String> {
         // Can remove old updates, which DiskLens leaves to Windows.
         "storage" => "ms-settings:storagesense",
         "bin" => "shell:RecycleBinFolder",
-        "apps" => "ms-settings:appsfeatures",
         // Shows how much restore points use. Windows asks for admin itself.
         "restore" => "SystemPropertiesProtection.exe",
         _ => return Err("Unknown page.".into()),
@@ -398,7 +416,10 @@ fn main() {
         set_settings,
         pick_folder,
         icon,
-        open_steam,
+        uninstall,
+        uninstalling,
+        left_behind,
+        clear_left,
         open_windows,
         save_table,
         reveal

@@ -17,8 +17,8 @@ const GROUPS = [
 ];
 const groupOf = (o) => (o.admin ? 'admin' : o.group);
 const KINDS = [
-  { kind: 'Programs', k: 3, pic: 'app', say: 'Uninstall the ones you don\'t use.', go: ['Open Windows\' list of apps', 'apps'] },
-  { kind: 'Games', k: 2, pic: 'game', say: 'Uninstall the ones you\'ve finished, in Steam or wherever you got them.' },
+  { kind: 'Programs', k: 3, pic: 'app', say: 'Uninstall the ones you don\'t use.', go: 'Open the Apps page' },
+  { kind: 'Games', k: 2, pic: 'game', say: 'Uninstall the ones you\'ve finished. Most saves stay.', go: 'Open the Apps page' },
   { kind: 'Photos, video, sound', k: 1, pic: 'picture', say: 'Yours to keep, or to move to a drive with more room.' },
   { kind: 'Your files', k: 4, pic: 'folder', say: 'Only you know what you still need here.' },
   { kind: 'AI models', k: 5, pic: 'down', say: 'Delete the ones you no longer use, in the app you got them with.' },
@@ -228,6 +228,7 @@ function bin() {
   if (!thrown.length) return null;
   const items = thrown.reduce((n, b) => n + b.items, 0);
   const ours = undo();
+  const ourCount = ours.reduce((n, b) => n + b.undo, 0);
   return el('section', { className: 'panel', ariaLabel: 'Recycle Bin' }, el('div', { className: 'rows' }, el('div', { className: 'group k2' }, el('div', { className: 'head' },
     el('span', { className: 'chip' }, icon('bin')),
     el('span', { className: 'label' }, el('b', {}, 'Recycle Bin'), el('small', {}, `${plural(items, 'deleted thing')}. They take up space until the bin is emptied.`)),
@@ -235,7 +236,7 @@ function bin() {
     el('button', { className: 'pill', onclick: () => windows('bin') }, 'Look inside'),
     key(el('button', { className: 'pill', disabled: !!working, onclick: askEmpty }, 'Empty'), 'empty')),
   ours.length && !result?.count ? el('div', { className: 'inner' }, el('div', { className: 'item' },
-    el('span', { className: 'label' }, el('b', {}, `${plural(ours.reduce((n, b) => n + b.undo, 0), 'thing')} cleared here`), el('small', {}, 'Something not right? This puts them back where they were.')),
+    el('span', { className: 'label' }, el('b', {}, `${plural(ourCount, 'thing')} cleared here`), el('small', {}, `Something not right? This puts ${ourCount > 1 ? 'them back where they were' : 'it back where it was'}.`)),
     key(el('button', { className: 'pill', disabled: !!working || loading, onclick: putBack }, returning ? 'Putting back' : 'Put back'), 'put back'))) : null)));
 }
 
@@ -372,7 +373,7 @@ function kind(k) {
       el('span', { className: 'label' }, el('b', {}, k.kind), el('small', {}, k.say)),
       el('span', { className: 'size' }, size(total(k.things))), arrow(k.kind, k.kind)),
     open.has(k.kind) ? el('div', { className: 'inner' },
-      k.go ? el('button', { className: 'pill first', onclick: () => windows(k.go[1]) }, k.go[0]) : null,
+      k.go ? el('button', { className: 'pill first', onclick: () => app.openApps(root) }, k.go) : null,
       ...some.map(thing),
       k.things.length > some.length ? key(el('button', { className: 'pill more', onclick: () => { all.add(k.kind); draw(); } }, `Show ${k.things.length - some.length} more`), `more ${k.kind}`) : null) : null);
 }

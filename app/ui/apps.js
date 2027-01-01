@@ -1,6 +1,7 @@
 // The Apps view: every app on the left, and every folder the chosen one uses
-// on the right. It changes nothing on a drive.
+// on the right.
 import { face } from './faces.js';
+import * as remove from './remove.js';
 import { ago, call, $, el, icon, plural, size, rootOf, ask, key, leaf, percent, placeOf, span, split, tip, moveTip, hideTip, words } from './kit.js';
 
 // Same colours as on the Free up space page.
@@ -35,6 +36,7 @@ const total = (list) => list.reduce((n, i) => n + i.bytes, 0);
 
 export function begin(given) {
   app = given;
+  remove.begin(given);
   // Something may have been uninstalled while the window was behind others.
   addEventListener('focus', () => { if (!$('apps').hidden) renew(5); });
 }
@@ -195,16 +197,14 @@ function drawOne(a) {
   const inside = a.parts.filter((p) => p !== a.name).sort();
   const clear = a.spots.reduce((n, s) => n + s.clear, 0);
   const where = [...new Set(a.spots.filter((s) => s.clear).map((s) => rootOf(s.path)))];
-  const go = (text, name, title, run) => key(el('button', { className: 'pill', title, onclick: () => run().catch((e) => app.say(String(e))) }, text), name);
-  const remove = a.steamId ? go('Open in Steam', 'remove', '', () => call('open_steam', { id: a.steamId }))
-    : a.kind === 'app' ? go('Uninstall in Windows', 'remove', 'Opens Windows\' own list of apps. DiskLens Tool never uninstalls anything itself.', () => call('open_windows', { page: 'apps' })) : null;
+  const uninstall = a.items.length ? key(el('button', { className: 'pill', onclick: () => remove.uninstall(a) }, 'Uninstall'), 'remove') : null;
   const note = about(a);
   const picture = links(a);
   box.className = 'panel';
   box.dataset.name = a.name;
   box.replaceChildren(
     el('header', {},
-      el('div', { className: 'title' }, face(a, true), el('div', {}, el('h1', {}, a.name), a.maker && a.maker !== a.name ? el('small', {}, a.maker) : null), remove),
+      el('div', { className: 'title' }, face(a, true), el('div', {}, el('h1', {}, a.name), a.maker && a.maker !== a.name ? el('small', {}, a.maker) : null), uninstall),
       el('strong', {}, size(a.bytes)), el('span', {}, `in ${plural(a.spots.length, 'place')}${root ? ` on drive ${root[0]}` : ''}`),
       bar(a.spots, () => box),
       note ? el('p', {}, note) : null,

@@ -43,6 +43,7 @@ DiskLens Tool answers the questions people really have:
 |---|---|
 | 🗺️ **Map** | Folders drawn inside folders, as big as the space they use. Blocks or rings. **Age** colours them by how new they are. |
 | 🧩 **Apps** | Every app with all of its folders added up, wherever they are |
+| 🗑️ **Uninstall** | Runs an app's own uninstaller, then shows what it left behind so you can clear that too |
 | 📄 **Files** | The biggest files, space by type, and a list you can save |
 | 👯 **Copies** | Finds files you have twice, whatever they are called, and clears the ones you pick |
 | 📈 **What changed** | A graph of the last day, week, month or year, and which folders grew |
@@ -80,7 +81,7 @@ Lost 20 GB overnight? Click a bar in the graph to see what arrived that day, or 
 
 ### Apps
 
-The program, its settings, its cache and your own files, added up for each app. Pick one to see where its space goes, and how much of it is safe to clear. Folders that match nothing you have installed are listed as **No app found**, which is where leftovers show up.
+The program, its settings, its cache and your own files, added up for each app. Pick one to see where its space goes, and how much of it is safe to clear. Folders that match nothing you have installed are listed as **No app found**, which is where leftovers show up. **Uninstall** removes an app and helps you clean up after it.
 
 <img src="docs/images/apps.png" alt="The Apps page: Google Chrome uses 6.1 GB in two places, drawn as bands from the app to its folders, and 3.4 GB of it is safe to clear">
 
@@ -122,6 +123,12 @@ To remove the app, delete the file and the folder `%LOCALAPPDATA%\DiskLens`.
 2. Tick the ones you don't need. One of each always stays. The app warns you where another app or a project may need a copy.
 3. Press **Move to the Recycle Bin** and confirm. **Put back** undoes it.
 
+**Uninstall an app and what it leaves behind**
+1. Open **Apps**, pick the app and press **Uninstall**. Its own uninstaller starts, or Steam or Windows' list of apps opens.
+2. When the app is gone, DiskLens Tool lists what is still there: program files, settings and data, and your own saves.
+3. Tick what should go and move it to the Recycle Bin. Settings can hold sign-ins or things you made in the app, so keep those if you might install it again.
+4. Changed your mind? **Put back** on the Free up space page returns the files, until the bin is emptied. The app itself needs a new install.
+
 **See where the space went**
 1. Open **What changed** and choose 24 hours, 7 days, 30 days or 12 months.
 2. Click a bar to see what arrived then.
@@ -150,6 +157,7 @@ That question shaped the whole app.
 - **Everything goes to the Recycle Bin first.** **Put back** returns it to where it was, also days later, until the bin is emptied.
 - **Each item is checked again** just before it moves. If it changed or is in use, it stays, and the app says why. Of a graphics cache, only the files a game or the driver has open stay.
 - **Copies are told by what is in them,** not by name. One of each always stays, and both are checked again just before the other one moves. Files that are only online are never downloaded.
+- **Uninstalling is left to each app's own uninstaller.** What may belong to another app is only listed, and your documents and saves stay. The registry isn't touched.
 - **Code projects are kept apart,** under *For developers*. Clearing those means a new install or build, so they are never called safe.
 
 ## Troubleshooting

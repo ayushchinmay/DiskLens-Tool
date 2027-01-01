@@ -17,8 +17,10 @@ pub mod picker;
 pub mod places;
 pub mod recycle;
 pub mod scan;
+pub mod shortcut;
 pub mod table;
 pub mod tree;
+pub mod uninstall;
 pub mod volume;
 pub mod win;
 

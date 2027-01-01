@@ -27,6 +27,7 @@ use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::System::IO::*;
 use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// Tells a second DiskLens what it is for.
 const FLAG: &str = "--read-file-tables";
@@ -57,9 +58,15 @@ fn failed(what: &str) -> Fault {
     Fault::Failed(format!("{what} (error {code})"))
 }
 
-struct Owned(HANDLE);
+pub struct Owned(HANDLE);
 // Only ever used by one thread at a time.
 unsafe impl Send for Owned {}
+impl Owned {
+    /// For a program: whether it is still open.
+    pub fn is_running(&self) -> bool {
+        unsafe { WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT }
+    }
+}
 impl Drop for Owned {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
@@ -284,29 +291,44 @@ fn make_pipe(name: &str) -> Result<Owned, Fault> {
 
 /// Starts this same program again, after Windows has asked the user.
 fn run_as_admin(owner: isize, words: &str) -> Result<Owned, Fault> {
+    let me = std::env::current_exe().map_err(|e| Fault::Failed(e.to_string()))?;
+    let started = launch(owner, "runas", &me.to_string_lossy(), words, "")?;
+    started.ok_or_else(|| Fault::Failed("Windows would not start it.".into()))
+}
+
+/// Starts a program the way File Explorer does, so that Windows can ask for
+/// permission in front of the window `owner`. Returns nothing if there is no
+/// program to wait for.
+pub fn launch(
+    owner: isize,
+    verb: &str,
+    file: &str,
+    words: &str,
+    folder: &str,
+) -> Result<Option<Owned>, Fault> {
     // Windows may use COM for the question it asks.
     let _com = disklens_core::recycle::Com::start();
-    let me = std::env::current_exe().map_err(|e| Fault::Failed(e.to_string()))?;
     let text = |s: &str| -> Vec<u16> { win::wide(s).into_iter().chain([0]).collect() };
-    let (verb, file, words) = (text("runas"), text(&me.to_string_lossy()), text(words));
+    let [verb, file, words, folder] = [verb, file, words, folder].map(text);
+    let given = |t: &[u16]| if t.len() > 1 { t.as_ptr() } else { null() };
     unsafe {
         let mut e: SHELLEXECUTEINFOW = std::mem::zeroed();
         e.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
         e.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
         e.hwnd = owner as _;
-        e.lpVerb = verb.as_ptr();
-        e.lpFile = file.as_ptr();
-        e.lpParameters = words.as_ptr();
+        e.lpVerb = given(&verb);
+        e.lpFile = given(&file);
+        e.lpParameters = given(&words);
+        e.lpDirectory = given(&folder);
+        // Zero would start it without a window.
+        e.nShow = SW_SHOWNORMAL;
         if ShellExecuteExW(&mut e) == 0 {
             return Err(match GetLastError() {
                 ERROR_CANCELLED => Fault::Refused,
                 _ => failed("Windows would not start it"),
             });
         }
-        if e.hProcess.is_null() {
-            return Err(Fault::Failed("Windows would not start it.".into()));
-        }
-        Ok(Owned(e.hProcess))
+        Ok((!e.hProcess.is_null()).then(|| Owned(e.hProcess)))
     }
 }
 

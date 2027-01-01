@@ -259,6 +259,7 @@ const lent = {
   openInMap: (p, choose) => go(p, { as: 'map', choose }),
   recount: async () => { for (const p of [space, apps, files, changes, look]) p.stale(); await (found ? search() : refresh()); },
   openSpace: (root) => go(root, { as: 'space' }),
+  openApps: (root) => go(root, { as: 'apps' }),
 };
 for (const p of [look, space, apps, files, changes]) p.begin(lent);
 $('scan').onclick = () => start();

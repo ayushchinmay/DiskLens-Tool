@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use windows::core::{implement, Ref, HRESULT, HSTRING, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Storage::FileSystem::{MoveFileExW, FILE_ATTRIBUTE_DIRECTORY};
+use windows::Win32::Storage::FileSystem::MoveFileExW;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 
@@ -94,29 +94,6 @@ impl Room {
     }
 }
 
-/// What an item counts for in the bin.
-fn weight(path: &str) -> u64 {
-    let at = win::wide(path);
-    let Ok(what) = win::look(&at) else { return 0 };
-    if what.attributes & FILE_ATTRIBUTE_DIRECTORY.0 == 0 || what.is_link() {
-        return what.length;
-    }
-    let (mut stack, mut buf, mut sum) = (vec![at], win::ListBuffer::default(), 0);
-    while let Some(at) = stack.pop() {
-        let Ok(dir) = win::open_dir(&at) else {
-            continue;
-        };
-        let _ = win::list(&dir, &mut buf, |e| {
-            if !e.is_dir() {
-                sum += e.length.max(e.allocated);
-            } else if !e.is_link() {
-                stack.push(win::join(&at, e.name));
-            }
-        });
-    }
-    sum
-}
-
 /// Lets this thread use the parts of Windows that are COM objects.
 pub struct Com;
 impl Com {
@@ -151,7 +128,7 @@ impl Recycler {
         let root = path.get(..3).ok_or(Kept::Gone)?.to_uppercase();
         let mut rooms = self.room.borrow_mut();
         let room = rooms.entry(root).or_insert_with_key(|root| Room::on(root));
-        let bytes = room.map_or(0, |_| weight(path));
+        let bytes = room.map_or(0, |_| win::weight(&win::wide(path)).most);
         if let Some(room) = room {
             room.fits(bytes)?;
         }

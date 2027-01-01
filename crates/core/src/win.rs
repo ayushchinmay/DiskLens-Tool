@@ -519,6 +519,51 @@ impl Looked {
         self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
             && self.reparse_tag & NAME_SURROGATE != 0
     }
+
+    pub fn is_folder(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 && !self.is_link()
+    }
+}
+
+/// What a file, or a folder with all that is in it, comes to right now.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Weight {
+    /// What it uses on the drive.
+    pub bytes: u64,
+    /// The same, or what the files hold if that is more. Files with gaps in
+    /// them use less than they hold.
+    pub most: u64,
+    pub files: u64,
+}
+
+/// Adds everything up. Links are not followed.
+pub fn weight(path: &[u16]) -> Weight {
+    let Ok(what) = look(path) else {
+        return Weight::default();
+    };
+    if !what.is_folder() {
+        let bytes = exact_size(path).unwrap_or(what.length);
+        return Weight {
+            bytes,
+            most: bytes.max(what.length),
+            files: 1,
+        };
+    }
+    let (mut stack, mut buf) = (vec![path.to_vec()], ListBuffer::default());
+    let mut sum = Weight::default();
+    while let Some(at) = stack.pop() {
+        let Ok(dir) = open_dir(&at) else { continue };
+        let _ = list(&dir, &mut buf, |e| {
+            if !e.is_dir() {
+                sum.bytes += e.allocated;
+                sum.most += e.length.max(e.allocated);
+                sum.files += 1;
+            } else if !e.is_link() {
+                stack.push(join(&at, e.name));
+            }
+        });
+    }
+    sum
 }
 
 /// Looks at a file itself, never at what it points to. Downloads nothing.

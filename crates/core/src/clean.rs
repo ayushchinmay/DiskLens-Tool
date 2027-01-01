@@ -1130,7 +1130,7 @@ pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<S
 
 /// Goes through a folder as it is now, for what a saved scan can't tell: a
 /// program that is running from it, or a project that was cloned into it.
-fn reason_to_stay(path: &str, project: bool) -> Option<&'static str> {
+pub(crate) fn reason_to_stay(path: &str, project: bool) -> Option<&'static str> {
     let mut stack = vec![win::wide(path)];
     let mut buf = win::ListBuffer::default();
     while let Some(at) = stack.pop() {

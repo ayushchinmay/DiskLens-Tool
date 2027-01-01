@@ -3,7 +3,7 @@
 
 use crate::facts::{facts, Who};
 use crate::settings::is_left_out;
-use crate::store::{Left, Moved, Store};
+use crate::store::Store;
 use crate::view::unix;
 use disklens_core::apps::Role;
 use disklens_core::clean::split;
@@ -376,38 +376,11 @@ fn clear_all(store: &Store, check: &Check, drives: &[Volume], jobs: Vec<Job>) {
         store.report(|p| p.now = title(&twins.files[files[0]].path));
         let mut went = |f: &copies::Twin, result: Result<String, String>| {
             let drive = drives.iter().position(|v| within(&f.path, &v.root));
-            match (result, drive) {
-                (Ok(in_bin), Some(n)) => {
-                    // Saved once more at the end, where a problem is told.
-                    let _ = store.keep_moved(|all| {
-                        all.push(Moved {
-                            drive: drives[n].root.clone(),
-                            volume: drives[n].id.clone(),
-                            title: title(&f.path),
-                            place: f.path.clone(),
-                            in_bin,
-                            copy: true,
-                        })
-                    });
-                    gone.entry(n).or_default().push((f.path.clone(), f.bytes));
-                    store.report(|p| {
-                        p.moved += f.bytes;
-                        p.count += 1;
-                    });
-                }
-                (result, _) => {
-                    let why = result.err().unwrap_or_default();
-                    store.report(|p| {
-                        p.left.push(Left {
-                            title: title(&f.path),
-                            path: f.path.clone(),
-                            why,
-                            bytes: f.bytes,
-                        })
-                    });
-                }
+            let on = drive.map(|n| &drives[n]);
+            if store.went(on, &title(&f.path), &f.path, f.bytes, true, result) {
+                let gone = gone.entry(drive.unwrap_or(0)).or_default();
+                gone.push((f.path.clone(), f.bytes));
             }
-            store.report(|p| p.done += 1);
         };
         match &bin {
             Ok(bin) => twins.clear(&files, bin, &stop, went),
@@ -421,16 +394,13 @@ fn clear_all(store: &Store, check: &Check, drives: &[Volume], jobs: Vec<Job>) {
             *t = twins;
         }
     }
-    let ids: Vec<String> = gone.keys().map(|&n| drives[n].id.clone()).collect();
-    for (n, files) in gone {
-        store.forget(&drives[n], files);
-    }
-    store.save_scans(ids.iter());
+    store.forget_all(drives, gone);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Moved;
     use std::path::{Path, PathBuf};
 
     /// A store of its own, and a folder with throwaway files in it.

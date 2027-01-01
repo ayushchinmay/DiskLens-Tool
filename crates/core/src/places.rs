@@ -13,6 +13,8 @@ pub struct Places {
     pub documents: String,
     pub saved_games: String,
     pub programs: Vec<String>,
+    /// Where shortcuts are: the desktop and the Start menu.
+    pub shortcuts: Vec<String>,
     /// Settings that move a tool's cache somewhere else, such as `HF_HOME`.
     pub settings: HashMap<String, String>,
 }
@@ -53,6 +55,11 @@ impl Places {
             documents: crate::installed::known_folder(&crate::installed::DOCUMENTS),
             saved_games: crate::installed::known_folder(&crate::installed::SAVED_GAMES),
             programs,
+            shortcuts: crate::installed::SHORTCUTS
+                .iter()
+                .map(crate::installed::known_folder)
+                .filter(|f| !f.is_empty())
+                .collect(),
             settings,
         }
     }

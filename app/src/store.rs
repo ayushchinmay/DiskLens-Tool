@@ -181,6 +181,7 @@ pub struct Store {
     pub facts: crate::facts::Kept,
     /// The last look for files that are the same.
     pub copies: crate::copies::Kept,
+    pub uninstalling: crate::uninstall::Kept,
     /// When each drive's space in use was last noted, and how much it was.
     noted: Mutex<HashMap<String, (i64, u64)>>,
     /// Held while scanning: one drive at a time per physical disk.
@@ -195,6 +196,7 @@ impl Drop for Turn {
     }
 }
 
+pub const CHANGED: &str = "The list has changed. Check it and try again.";
 const WAIT: &str = "Wait for the clean-up to finish first.";
 const ANSWERS: &str = "answers.json";
 const MOVED: &str = "moved.json";
@@ -444,6 +446,19 @@ impl Store {
             std::thread::spawn(move || {
                 store.in_turn(&v, &progress, || store.scan_one(&v, &progress, how));
             });
+        }
+    }
+
+    /// Rereads what changed on every scanned drive, and waits for that.
+    pub fn catch_up(self: &Arc<Self>) {
+        const LONG: Duration = Duration::from_secs(30);
+        let some = self.connected().into_iter().filter(|d| d.1.full.is_some());
+        let roots: Vec<String> = some.map(|(v, _)| v.root).collect();
+        self.scan(&roots, How::QuickOnly);
+        let start = Instant::now();
+        let soon = |d: &Drive| matches!(d.work, Work::Waiting(_) | Work::Refreshing(_));
+        while self.lock().values().any(soon) && start.elapsed() < LONG {
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -806,7 +821,7 @@ impl Store {
             .filter_map(|&n| offers.1.get(n).cloned())
             .collect();
         if offers.0 != list || jobs.is_empty() || jobs.len() != chosen.len() {
-            return Err("The list has changed. Check it and try again.".into());
+            return Err(CHANGED.into());
         }
         let drives: Vec<Volume> = jobs.iter().map(|j| j.0.clone()).collect();
         self.start_cleaning(jobs.len(), &drives, |store| store.clean_all(jobs))?;
@@ -857,6 +872,66 @@ impl Store {
             self.report(|p| p.done += 1);
         }
         self.save_scans(touched.iter());
+    }
+
+    /// Notes that something on the drive `v` was moved to the Recycle Bin, or
+    /// else why it stayed. Says whether it was moved.
+    pub fn went(
+        &self,
+        v: Option<&Volume>,
+        title: &str,
+        path: &str,
+        bytes: u64,
+        copy: bool,
+        result: Result<String, String>,
+    ) -> bool {
+        let moved = match (result, v) {
+            (Ok(in_bin), Some(v)) => {
+                // Saved once more at the end, where a problem is told.
+                let _ = self.keep_moved(|all| {
+                    all.push(Moved {
+                        drive: v.root.clone(),
+                        volume: v.id.clone(),
+                        title: title.into(),
+                        place: path.into(),
+                        in_bin,
+                        copy,
+                    })
+                });
+                true
+            }
+            (result, _) => {
+                let (title, path) = (title.into(), path.into());
+                let why = result.err().unwrap_or_default();
+                self.report(|p| {
+                    p.left.push(Left {
+                        title,
+                        path,
+                        why,
+                        bytes,
+                    })
+                });
+                false
+            }
+        };
+        self.report(|p| {
+            p.done += 1;
+            if moved {
+                p.moved += bytes;
+                p.count += 1;
+            }
+        });
+        moved
+    }
+
+    /// Takes everything that [`went`](Self::went) out of the scans of these
+    /// drives, and saves those.
+    pub fn forget_all(&self, drives: &[Volume], gone: BTreeMap<usize, Vec<(String, u64)>>) {
+        let ids: Vec<&String> = gone.keys().map(|&n| &drives[n].id).collect();
+        for (n, things) in gone {
+            self.forget(&drives[n], things);
+        }
+        self.save_scans(ids.into_iter());
     }
 
     /// Keeps the saved scans in step, so the map is right after a restart.

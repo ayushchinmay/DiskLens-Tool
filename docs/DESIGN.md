@@ -38,7 +38,7 @@ A free, open-source Windows app that answers four questions:
 
 - **Map:** folders drawn inside folders, next to a sorted list, for one drive or all of them. Every block can be selected, at any depth. Soft colours, one per top folder, and few labels: an earlier version with strong outlines and a text card was too harsh and too wordy. Pointing at a block shows its path, what it is and its app. **Age** colours everything by when it was added or last changed, whichever is later: new things glow, old ones fade. A folder takes the age most of its contents have, by size, because nearly every big folder holds at least one file from today.
 - **Files:** the biggest files, space by type, and files that are there more than once.
-- **Apps:** one total per app, split into the app itself, its settings and data, your files and saves, and folders elsewhere on your drives.
+- **Apps:** one total per app, split into the app itself, its settings and data, your files and saves, and folders elsewhere on your drives. **Uninstall** goes through one dialog after another: confirm, wait, pick what goes of what was left.
 - **What changed:** at the top, the space in use over time with a bar for each hour, day or month. Time before the first scan shows only new files, in another colour. Below on the left, files that appeared in the last day, 3 days, week or month, by the date they were created on the drive. On the right, which folders grew or shrank since an earlier scan, including space only Windows can open.
 - **Free up space:** one column, from safest to most careful: what is safe to clear in five groups that say what you would notice afterwards, the Recycle Bin, project folders ("For developers"), and the biggest things, only to look at, because most of a full disk is not junk. An earlier version had two panels side by side and ticked things by itself. Even a technical user found it confusing and did not trust it.
 - **Settings:** a button with its name on it at the top right. Every choice says what it does in everyday words.
@@ -50,7 +50,7 @@ A free, open-source Windows app that answers four questions:
 | Safe | A known cache that the app recreates by itself, with nothing else in it | Yes |
 | Rebuildable | Comes back, but costs a download or a rebuild (`node_modules`, `target`) | Yes, but apart from the safe things, and saying what you have to do afterwards |
 | Your data | Documents, saves, settings, projects | Never suggested |
-| Don't touch | Windows or installed program files | Blocked; points to the proper uninstaller or tool |
+| Don't touch | Windows or installed program files | Blocked; starts the app's own uninstaller instead |
 | Unknown | No rule matches | Never suggested |
 
 Every rating shows the rule behind it. Age or size alone never makes something Safe.
@@ -227,6 +227,26 @@ Strongest evidence first:
 4. Matching app, publisher or program name, shown as "probably"
 
 Anything left over goes under "No app found", which is where leftovers from uninstalled apps show up. You can correct a match, and the correction is remembered.
+
+## Uninstalling
+
+DiskLens Tool never takes an app apart itself. It starts what Windows' list has for it (or Steam's own question, or the page in Windows or Epic where it can be done), and waits until the app is no longer listed.
+
+Then all folders are sorted into apps twice, with and without the one that went. What nobody else has a claim to is left over:
+
+| Group | What it is | Can it go from here? |
+|---|---|---|
+| Leftover program files | Its install folder, dead shortcuts, its folders among the temporary files, notes about its crashes | Yes |
+| Settings and data | Folders that are certainly its own | Yes, with a warning that they can hold sign-ins or work |
+| Maybe from this app | Folders named after the maker, outside the usual places, or with something of another app in them | No, only listed |
+| Only for an administrator | Windows won't let the user delete it | No, only listed |
+| Your files and saves | Documents, saved games, OneDrive | No, they stay |
+
+Nothing starts ticked. Each thing is checked again just before it moves: that the app is still gone, that it is the same folder as before, and that no other app was installed into it.
+
+Drivers and parts of Windows have no Uninstall button. Runtimes that other apps may need come with a warning.
+
+Not done yet: what apps leave in the registry. It takes up next to no space, so it is for tidiness only, and needs a backup first.
 
 ## What changed
 

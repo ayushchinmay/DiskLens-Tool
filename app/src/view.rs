@@ -3,6 +3,7 @@
 use crate::facts::{facts, scans, word, Facts, Who};
 use crate::settings::is_left_out;
 use crate::store::{now, Scanned, Store, Work};
+use crate::uninstall::{items, ItemView};
 use disklens_core::age::{ages, group, latest, Ages};
 use disklens_core::apps::{self, How, Role};
 use disklens_core::changes;
@@ -700,7 +701,8 @@ pub struct AppView {
     /// `app`, `game`, `tool`, `windows` or `unknown`
     kind: &'static str,
     parts: Vec<String>,
-    steam_id: String,
+    /// What can be uninstalled.
+    items: Vec<ItemView>,
     icons: Vec<String>,
     spots: Vec<SpotView>,
 }
@@ -805,6 +807,7 @@ pub fn apps(store: &Store) -> AppsView {
         .enumerate()
         .map(|(a, app)| AppView {
             kind: word(app.kind),
+            items: items(&app, &facts.places),
             spots: app
                 .spots
                 .into_iter()
@@ -836,7 +839,6 @@ pub fn apps(store: &Store) -> AppsView {
             name: app.name,
             maker: app.maker,
             parts: app.parts,
-            steam_id: app.steam_id,
             icons: app.icons,
         })
         .collect();
