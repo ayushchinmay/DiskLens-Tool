@@ -5,7 +5,7 @@ import { face } from './faces.js';
 import { call, $, el, icon, plural, size, ago, rootOf, key, placeOf, words } from './kit.js';
 
 const SPANS = [[1, '24 hours'], [3, '3 days'], [7, '7 days'], [30, '30 days']];
-const BASES = [['last', 'Recent'], ['day', 'A day ago'], ['week', 'A week ago'], ['month', 'A month ago'], ['first', 'First scan']];
+const BASES = [['last', 'Previous scan'], ['day', 'A day ago'], ['week', 'A week ago'], ['month', 'A month ago'], ['first', 'First scan']];
 const SHOWN = 30;
 
 let app;                   // what main.js lends us
@@ -92,6 +92,8 @@ function pills(list, chosen, name, pick) {
 // The last folder name a person can read. Many apps use long codes or dates.
 function readable(path) {
   const names = path.split('\\').slice(1);
+  // Inside the bin, folders are named after the account and a random code.
+  if (/^\$recycle\.bin$/i.test(names[0]) && names.length < 4) return 'Recycle Bin';
   const code = (n) => /^[0-9a-f]{16,}/i.test(n) || /^[\d._-]+$/.test(n);
   return names.findLast((n) => n && !code(n)) || names.at(-1) || path;
 }
@@ -138,7 +140,9 @@ function drawNew() {
   box.className = 'panel';
   box.replaceChildren(
     el('header', {},
-      el('strong', {}, moment && !moment.drives ? 'Looking' : size(total)), el('span', {}, `of new files${onDrive()}${moment ? `, ${moment.text}` : ''}`),
+      el('h2', {}, 'New files'),
+      el('p', { className: 'pane-note' }, 'What was added, and is still here.'),
+      el('strong', {}, moment && !moment.drives ? 'Looking' : size(total)), el('span', {}, `added${onDrive()}${moment ? `, ${moment.text}` : ` in the last ${SPANS.find(([n]) => n === days)[1]}`}`),
       moment ? el('div', { className: 'kinds' }, key(el('button', { onclick: () => { moment = null; graph.unpick(); show(root, drives); } }, 'Back to recent files'), 'recent'))
         : pills(SPANS.map(([n, text]) => [n, text, size(sum(of(n), (f) => f.bytes))]), days, 'new', (n) => { days = n; }),
       undated.length ? el('p', {}, `Rescan ${words(undated)} to include ${undated.length > 1 ? 'them' : 'it'}.`) : null),
@@ -178,8 +182,10 @@ function drawSince() {
   box.className = 'panel';
   box.replaceChildren(
     el('header', {},
+      el('h2', {}, 'Folders that grew or shrank'),
+      el('p', { className: 'pane-note' }, 'Folder sizes now, compared with an earlier scan.'),
       el('strong', {}, Math.abs(net) < 1e6 ? 'No change' : signed(net)),
-      el('span', {}, pairs.length === 1 ? `on drive ${pairs[0][0].root[0]} since ${when(pairs[0][1].at)}` : `on ${pairs.length} drives since ${{ last: 'the scan before', day: 'a day ago', week: 'a week ago', month: 'a month ago', first: 'the first scan' }[chosen]}`),
+      el('span', {}, pairs.length === 1 ? `on drive ${pairs[0][0].root[0]} since ${when(pairs[0][1].at)}` : `on ${pairs.length} drives since ${{ last: 'the previous scan', day: 'a day ago', week: 'a week ago', month: 'a month ago', first: 'the first scan' }[chosen]}`),
       pills(can, chosen, 'since', (id) => { base = id; }),
       el('div', { className: 'key' }, el('span', { className: 'k2' }, el('i', {}), 'Uses more'), el('span', { className: 'k5' }, el('i', {}), 'Uses less')),
       left.length ? el('p', {}, `${words(left)} ${left.length > 1 ? 'have' : 'has'} no scan to compare with here.`) : null),
