@@ -1,0 +1,422 @@
+// The Map page: the map on the left, and on the right the same folders as a
+// list that unfolds, with more about whatever is selected.
+import { face } from './faces.js';
+import * as map from './map.js';
+import * as settings from './settings.js';
+import { call, $, el, icon, key, plural, size, percent, rootOf, day, tip, moveTip, hideTip, menu, saveTable } from './kit.js';
+
+const COLOURS = 8;
+const SIDE = 'side width';
+
+let app;                   // what main.js lends us
+let path = '';             // '' is all drives
+let view = null;           // what the map and list are showing
+let found = null;          // search results, when searching
+let drives = [];
+let picked = null;         // the selected item
+let pointed = null;
+let places = new Map();    // every item on the map and in the list, by path
+const open = new Set();    // folders unfolded in the list
+const given = new Map();   // colours, by the folder they were given in
+const known = new Map();   // what the app says about a path
+let as = 'blocks';         // or 'rings'
+
+export const parentOf = (p) => {
+  if (p.length <= 3) return '';
+  const up = p.slice(0, p.lastIndexOf('\\'));
+  return up.length < 3 ? up + '\\' : up;
+};
+const nameOf = (p) => (p ? p.split('\\').filter(Boolean).at(-1) : 'All drives');
+
+export function begin(lent) {
+  app = lent;
+  map.begin({
+    hover: (n, e) => { light(n); n ? about(n, e) : hideTip(); },
+    pick: (n) => pick(n),
+    open: enter,
+    menu: options,
+    up: () => path && app.go(parentOf(path), path),
+  });
+  $('map').addEventListener('keydown', onKey);
+  for (const s of ['blocks', 'rings']) $(`as-${s}`).onclick = () => settings.set({ map: s });
+  settings.follow((s) => {
+    const was = as;
+    as = s.map === 'rings' ? 'rings' : 'blocks';
+    map.style(s);
+    for (const b of ['blocks', 'rings']) $(`as-${b}`).setAttribute('aria-pressed', String(as === b));
+    if (!view || $('looking').hidden) return;
+    drawMap();
+    if (was !== as) map.zoom(null, null);
+  });
+  $('save').onclick = save;
+  $('up').onclick = () => path && app.go(parentOf(path), path);
+  divider();
+  new ResizeObserver(() => { if (view && !$('looking').hidden && !$('map').classList.contains('blank')) map.redraw(); }).observe($('map'));
+}
+export function stale() { known.clear(); }
+
+// ---- new things to show ----
+
+/// Shows a folder, or search results. `choose` is a path to select in it.
+export function show(next, { choose, arrive } = {}) {
+  const [from, was] = [path, picked?.path];
+  const moved = next.path !== path || !!next.found !== !!found;
+  const block = arrive && !next.found ? map.placeOn(places.get(next.path)) : null;
+  ({ path, view, found, drives } = next);
+  paint();
+  places = new Map();
+  const walk = (list, up, k, depth) => {
+    for (const i of list) {
+      if (up) { i.up = up; i.path = `${up.path.replace(/\\$/, '')}\\${i.name}`; i.kind = i.file ? 'file' : 'folder'; }
+      i.k = up ? k : colourOf(i);
+      i.level = depth;
+      if (!places.has(i.path)) places.set(i.path, i);
+      if (i.inside) walk(i.inside, i, i.k, depth + 1);
+    }
+  };
+  walk(items(), null, 0, 1);
+  if (moved) open.clear();
+  picked = places.get(choose ?? (moved ? '' : was)) || null;
+  pointed = null;
+  if (picked) unfold(picked);
+  drawCrumbs();
+  drawMap();
+  drawList();
+  drawCard();
+  if (moved) $('list').scrollTop = 0;
+  if (picked && choose) rowOf(picked)?.scrollIntoView({ block: 'nearest' });
+  if (!arrive || view?.live) return;
+  // Going in grows out of the folder's block. Going up shrinks back into it.
+  const back = from && from !== path && (!path || from.startsWith(path)) ? [...places.values()].find((i) => from === i.path || from.startsWith(`${i.path.replace(/\\$/, '')}\\`)) : null;
+  map.zoom(block, block ? null : map.placeOn(back));
+}
+
+const items = () => (found ? found.items : view?.items) || [];
+const whole = () => (found ? 0 : view?.bytes || 0);
+
+// The eight biggest things in a folder each get a colour and keep it while the
+// app is open, even if sizes change. Everything smaller is neutral.
+function paint() {
+  if (found || !view) return;
+  if (!given.has(path)) given.set(path, new Map());
+  const has = given.get(path);
+  const top = view.items.filter((i) => i.bytes > 0 && i.kind !== 'link').slice(0, COLOURS).map((i) => i.path);
+  for (const p of [...has.keys()]) if (!top.includes(p)) has.delete(p);
+  for (const p of top) {
+    if (has.has(p)) continue;
+    const used = new Set(has.values());
+    let n = 1;
+    while (used.has(n)) n++;
+    has.set(p, n);
+  }
+}
+function colourOf(item) {
+  // Search results come from everywhere, so they wear their drive's colour.
+  if (item.kind === 'drive' || found) return app.driveColour(rootOf(item.path));
+  return given.get(path)?.get(item.path) || 0;
+}
+
+// ---- where you are ----
+
+function drawCrumbs() {
+  const parts = [el('button', { onclick: () => app.go('') }, 'All drives')];
+  if (path) {
+    let p = rootOf(path);
+    const add = (text, to) => parts.push(el('i', {}, '›'), el('button', { title: to, onclick: () => app.go(to) }, text));
+    add(p.slice(0, 2), p);
+    for (const s of path.slice(3).split('\\').filter(Boolean)) {
+      p = p.endsWith('\\') ? p + s : `${p}\\${s}`;
+      add(s, p);
+    }
+  }
+  $('crumbs').replaceChildren(...(found ? [el('button', {}, 'Search results')] : parts));
+  $('up').disabled = !path || !!found;
+}
+
+// ---- the map ----
+
+function blank(title, text) {
+  const m = $('map');
+  m.className = 'blank';
+  m.replaceChildren(el('h1', {}, title), el('p', {}, text));
+}
+
+function drawMap() {
+  const list = items();
+  const waiting = path && drives.find((d) => d.root === rootOf(path) && !d.scannedAt);
+  if (!found && waiting && !list.some((i) => i.bytes > 0)) {
+    const [d, on] = [waiting, waiting.root.slice(0, 2)];
+    if (d.work === 'scanning') return blank(`Scanning ${on}`, 'Folders will appear here as they are found.');
+    if (d.work === 'waiting') return blank(`${on} is next`, 'Another drive on the same disk is being scanned first.');
+    if (d.work === 'loading') return blank('Loading the last scan', '');
+    return blank(`${on} has not been scanned yet`, 'Scanning only looks. Nothing on the drive is changed or deleted.');
+  }
+  const all = list.filter((i) => i.bytes > 0);
+  if (!found && view?.moreBytes) all.push({ name: plural(view.moreCount, 'smaller item'), kind: 'rest', path: '', k: 0, bytes: view.moreBytes });
+  all.sort((a, b) => b.bytes - a.bytes);
+  if (!all.length) {
+    if (found) return blank('Nothing found', 'Search covers folders, and files of 1 MB or more, on scanned drives. Use * for anything, as in *.mp4.');
+    return blank(view?.blocked ? 'Windows would not open this folder' : 'Nothing here takes up space', '');
+  }
+  const m = $('map');
+  const live = !found && !!view?.live;
+  const grow = live && m.className === 'live';
+  m.className = live ? 'live' : '';
+  const middle = found ? { name: 'found', size: plural(found.count, 'match').replace('matchs', 'matches') } : { name: nameOf(path), size: size(view.bytes), up: !!path };
+  map.draw(all, { as, middle, grow });
+  map.pick(picked);
+}
+
+// ---- the list ----
+
+function drawList() {
+  const list = items();
+  const s = $('summary');
+  if (found) s.replaceChildren(el('strong', {}, plural(found.count, 'match').replace('matchs', 'matches')), el('span', {}, found.count > list.length ? `showing the biggest ${list.length}` : ''));
+  else if (view && (list.length || !view.live)) s.replaceChildren(el('strong', {}, size(whole())), el('span', {}, view.files ? plural(view.files, 'file') : ''));
+  else s.replaceChildren(el('span', { style: { 'margin-left': 0 } }, 'Nothing scanned here yet'));
+
+  const most = Math.max(1, ...list.map((i) => i.bytes || 0));
+  const rows = [];
+  const add = (some) => {
+    for (const i of some) {
+      rows.push(row(i, most));
+      if (!open.has(i.path) || !i.inside) continue;
+      add(i.inside);
+    }
+  };
+  add(list);
+  const focus = document.activeElement?.item?.path;
+  $('list').replaceChildren(...rows);
+  if (!list.length && view && !view.live) $('list').append(el('div', { className: 'empty' }, found ? 'No matches.' : 'This folder is empty.'));
+  // One row takes part when moving with Tab, and the arrow keys do the rest.
+  const first = (picked && rowOf(picked)) || $('list').querySelector('[role="treeitem"]');
+  if (first) first.tabIndex = 0;
+  if (focus) $('list').querySelectorAll('[role="treeitem"]').forEach((r) => { if (r.item.path === focus) r.focus({ preventScroll: true }); });
+
+  const notes = [];
+  if (!found && view) {
+    if (view.moreCount) notes.push(`${plural(view.moreCount, 'smaller item')} not listed, ${size(view.moreBytes)} in total.`);
+    if (view.shared) notes.push(`${size(view.shared)} here is stored once but listed twice, so it counts elsewhere.`);
+    if (view.leftOut > 1e6) notes.push(`${size(view.leftOut)} is ignored, as you chose in Settings.`);
+    if (view.unseen > 1e8) {
+      notes.push(`${size(view.unseen)} more is hidden by Windows, such as restore points.`);
+    }
+    if (view.blocked) notes.push('Windows would not open this folder, so this list is from the last scan.');
+  }
+  const news = !found && drives.length > 0 && drives.every((d) => !d.scannedAt && d.work === 'idle');
+  $('foot').replaceChildren(...(news ? [el('p', {}, 'Scan to see what is inside. Scanning only looks. It never changes your files.'),
+    el('button', { className: 'pill', onclick: app.scanFast }, 'Scan faster'),
+    el('p', {}, 'For this one, Windows asks for your permission.')] : []),
+  ...notes.map((n) => el('p', {}, n)));
+  $('save').hidden = !list.length || !!view?.live;
+}
+
+const rowOf = (item) => [...$('list').children].find((r) => r.item === item);
+
+function row(item, most) {
+  const pic = { folder: 'folder', drive: 'drive', link: 'link', file: 'file' }[item.kind];
+  const note = item.leftOut ? 'Ignored, see Settings'
+    : found && item.level === 1 ? parentOf(item.path)
+    : item.blocked ? 'Windows would not open this folder'
+      : item.kind === 'link' ? 'Link to another place, not counted here'
+        : view.live && !item.bytes ? 'Not reached yet'
+          : item.bytes == null ? 'Added since the last scan' : '';
+  const unfolds = !!item.inside?.length;
+  const none = item.kind === 'link' || item.leftOut || (view.live && !found && !item.bytes);
+  const r = el('div', { className: `row k${item.k}`, tabIndex: -1, style: { '--in': item.level - 1 } },
+    unfolds ? el('button', { className: 'turn', tabIndex: -1, ariaHidden: 'true', onclick: (e) => { e.stopPropagation(); fold(item); }, ondblclick: (e) => e.stopPropagation() }, icon('more')) : el('span', {}),
+    el('span', { className: 'chip' }, icon(pic)),
+    el('span', { className: 'label' }, el('b', {}, item.name), note ? el('small', {}, note) : null),
+    el('span', { className: 'size' }, none ? '' : size(item.bytes)),
+    el('span', { className: 'part' }, none || !whole() || !item.bytes ? '' : percent(item.bytes, whole())),
+    el('span', { className: 'share' }, el('i', { style: { width: `${((item.bytes || 0) / most) * 100}%` } })));
+  r.item = item;
+  r.setAttribute('role', 'treeitem');
+  r.setAttribute('aria-level', item.level);
+  r.setAttribute('aria-selected', String(item === picked));
+  if (unfolds) r.setAttribute('aria-expanded', String(open.has(item.path)));
+  r.addEventListener('click', () => pick(item, false));
+  r.addEventListener('dblclick', () => enter(item));
+  r.addEventListener('contextmenu', (e) => { pick(item, false); options(item, e.clientX, e.clientY); });
+  r.addEventListener('mouseenter', () => { map.point(item); });
+  r.addEventListener('mouseleave', () => { map.point(null); });
+  r.addEventListener('keydown', (e) => {
+    const near = { ArrowDown: 'nextElementSibling', ArrowUp: 'previousElementSibling' }[e.key];
+    if (near) {
+      let to = r[near];
+      while (to && !to.item) to = to[near];
+      if (to) { to.focus(); pick(to.item, false); }
+    } else if (e.key === 'ArrowRight' && unfolds) open.has(item.path) ? r.nextElementSibling.focus() : fold(item);
+    else if (e.key === 'ArrowLeft') { if (open.has(item.path)) fold(item); else if (item.up) { rowOf(item.up)?.focus(); pick(item.up, false); } }
+    else if (e.key === 'Enter') enter(item);
+    else if (e.key === ' ') pick(item, false);
+    else return;
+    e.preventDefault();
+  });
+  return r;
+}
+
+function fold(item) {
+  open.has(item.path) ? open.delete(item.path) : open.add(item.path);
+  drawList();
+}
+function unfold(item) {
+  let more = false;
+  for (let n = item.up; n; n = n.up) if (!open.has(n.path)) { open.add(n.path); more = true; }
+  return more;
+}
+
+// Lights up the row of whatever is pointed at, or the closest one on show.
+function light(item) {
+  if (item === pointed) return;
+  pointed = item;
+  for (const r of $('list').querySelectorAll('.hot')) r.classList.remove('hot');
+  for (let n = item; n; n = n.up) { const r = rowOf(n); if (r) return r.classList.add('hot'); }
+}
+
+// ---- selecting ----
+
+function pick(item, scroll = true) {
+  if (item?.kind === 'rest') item = null;
+  if (item === picked) return;
+  const was = picked;
+  picked = item;
+  map.pick(item);
+  if (item && unfold(item)) drawList();
+  for (const i of [was, item]) { const r = i && rowOf(i); if (r) { r.setAttribute('aria-selected', String(i === item)); r.tabIndex = i === item ? 0 : -1; } }
+  drawCard();
+  if (item && scroll) rowOf(item)?.scrollIntoView({ block: 'nearest' });
+}
+
+function enter(item) {
+  hideTip();
+  if (item.kind === 'drive' || (item.kind === 'folder' && !view?.live)) app.go(item.path);
+  else if (item.kind === 'file' && (found || item.up)) app.go(parentOf(item.path), item.path);
+}
+
+function options(item, x, y) {
+  if (item.kind === 'rest') return;
+  menu(x, y, [
+    item.kind !== 'file' && item.kind !== 'link' && !view?.live ? { text: 'Open', run: () => enter(item) } : null,
+    { text: 'Show in File Explorer', run: () => app.reveal(item) },
+    settings.skips(item.path) ? { text: 'Stop ignoring this', run: () => settings.unskip(item.path) }
+      : (item.kind === 'folder' || (item.kind === 'file' && item.bytes >= 2 ** 20)) && !item.leftOut && !view?.live ? { text: 'Ignore this folder or file', run: () => settings.skip(item.path) } : null,
+    { text: 'Copy path', run: () => navigator.clipboard.writeText(item.path).catch(() => app.say('Windows would not copy that.')) },
+  ]);
+}
+
+function onKey(e) {
+  if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown'].includes(e.key) && !e.altKey) {
+    const to = map.step(picked, e.key);
+    if (to) pick(to);
+  } else if (e.key === 'Enter' && picked) enter(picked);
+  else if (e.key === 'Escape' && picked) { e.stopPropagation(); pick(null); }
+  else if ((e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) && picked) {
+    const [r, p] = [$('map').getBoundingClientRect(), map.placeOn(picked)];
+    options(picked, r.left + (p?.x || 0) + 20, r.top + (p?.y || 0) + 20);
+  } else return;
+  e.preventDefault();
+}
+
+// ---- saying what something is ----
+
+/// What the app knows about a path. Asked for once, then remembered.
+function facts(item) {
+  if (view?.live || item.kind === 'rest' || item.kind === 'link') return Promise.resolve(null);
+  if (!known.has(item.path)) known.set(item.path, call('about', { path: item.path }).catch(() => null));
+  return known.get(item.path);
+}
+/// What it has to do with, as one line: its app, or else what it is.
+function origin(f) {
+  if (f?.app) {
+    const text = { windows: 'Windows', unknown: `${f.app.name}, not installed` }[f.kind] || f.app.name;
+    return el('div', { className: 'whose' }, face(f.app), text);
+  }
+  return f?.what ? el('p', {}, f.what) : null;
+}
+const cleared = (f) => (f.offered ? 'Safe to clear' : f.clear > 1e7 ? `${size(f.clear)} is safe to clear` : '');
+
+let asked;
+function about(item, e) {
+  if (asked === item) return moveTip(e);
+  asked = item;
+  const around = [];
+  for (let n = item.up; n; n = n.up) around.unshift(n.name);
+  tip(e, [
+    el('b', {}, item.name),
+    el('span', {}, `${size(item.bytes)}${whole() ? `, ${percent(item.bytes, whole())}` : ''}`),
+    around.length ? el('span', { className: 'place' }, around.slice(-3).join(' › ')) : null]);
+  facts(item).then((f) => {
+    if (asked !== item || $('tip').hidden || !f) return;
+    const t = $('tip');
+    t.append(...[origin(f), cleared(f) ? el('p', { className: 'good' }, icon('check'), cleared(f)) : null].filter(Boolean));
+    moveTip(e);
+  });
+}
+document.addEventListener('mouseout', () => { if ($('tip').hidden) asked = null; });
+
+function drawCard() {
+  const box = $('pick');
+  const item = picked;
+  box.hidden = !item;
+  if (!item) return;
+  const trail = [];
+  for (let n = item.up; n; n = n.up) trail.unshift(n);
+  const more = el('div', {});
+  box.replaceChildren(
+    el('header', { title: item.path }, el('h2', {}, item.name), el('span', { className: 'size' }, item.kind === 'link' || item.leftOut ? '' : size(item.bytes)),
+      el('button', { className: 'icon', title: 'Close (Esc)', ariaLabel: 'Close', onclick: () => pick(null) }, '×')),
+    trail.length ? el('div', { className: 'trail' }, ...trail.flatMap((n, i) => [i ? el('i', {}, '›') : null, el('button', { title: n.path, onclick: () => pick(n) }, n.name)])) : null,
+    more,
+    el('div', { className: 'buttons' },
+      (item.kind === 'folder' || item.kind === 'drive') && !view?.live ? key(el('button', { className: 'pill main', title: 'Or double-click it', onclick: () => enter(item) }, 'Open'), 'open') : null,
+      key(el('button', { className: 'pill', onclick: () => app.reveal(item) }, 'Show in File Explorer'), 'reveal')));
+  facts(item).then((f) => {
+    if (picked !== item || !f || !box.contains(more)) return;
+    const first = origin(f);
+    if (first) more.append(first);
+    // Advice only where there is something particular to say.
+    if (f.advice) more.append(el('p', {}, f.app && f.what ? `${f.what} ${f.advice}` : f.advice));
+    if (cleared(f)) more.append(el('button', { className: 'link good', onclick: () => app.openSpace(rootOf(item.path)) }, icon('check'), cleared(f)));
+  });
+}
+
+// ---- odds and ends ----
+
+async function save() {
+  const list = items();
+  const name = found ? 'search' : nameOf(path).replace(/[^\p{L}\p{N} ._-]/gu, '');
+  try {
+    const at = await saveTable(name, ['Path', 'Type', 'Bytes', 'Size', 'Files', 'Last changed'],
+      list.map((i) => [i.path, i.kind, i.bytes ?? 0, size(i.bytes), i.files, i.modified > 0 ? new Date(i.modified * 1000).toISOString().slice(0, 10) : '']));
+    app.say(`Saved as ${at}`);
+  } catch (e) { app.say(String(e)); }
+}
+
+// Drag the line between the map and the list. All the way right hides the list.
+function divider() {
+  const d = $('divider');
+  const [least, usual] = [240, 340];
+  const set = (w) => {
+    const most = Math.max(least, innerWidth - 400);
+    const to = w < least * 0.6 ? 0 : Math.min(most, Math.max(least, w));
+    $('looking').style.setProperty('--side', `${to}px`);
+    $('side').hidden = !to;
+    d.setAttribute('aria-valuenow', Math.round(to));
+    localStorage.setItem(SIDE, to);
+    return to;
+  };
+  let now = set(Number(localStorage.getItem(SIDE) ?? usual));
+  d.addEventListener('pointerdown', (e) => {
+    d.setPointerCapture(e.pointerId);
+    d.onpointermove = (m) => { now = set($('looking').getBoundingClientRect().right - 18 - m.clientX - 7); };
+  });
+  d.addEventListener('pointerup', () => { d.onpointermove = null; });
+  d.addEventListener('dblclick', () => { now = set(now ? 0 : usual); });
+  d.addEventListener('keydown', (e) => {
+    const by = { ArrowLeft: 30, ArrowRight: -30 }[e.key];
+    if (by) { e.preventDefault(); now = set(now ? now + by : by > 0 ? least : 0); }
+    if (e.key === 'Enter') now = set(now ? 0 : usual);
+  });
+}

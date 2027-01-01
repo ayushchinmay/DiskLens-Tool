@@ -1,0 +1,10 @@
+[package]
+name = "disklens-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Command-line access to the DiskLens scanner"
+
+[dependencies]
+disklens-core = { path = "../core" }

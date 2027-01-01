@@ -1,0 +1,235 @@
+# DiskLens Tool design
+
+1 January 2027. [README.md](../README.md) lists what works now. "Measured" means tested on this PC; "target" means a goal we still have to prove.
+
+## What it is
+
+A free, open-source Windows app that answers four questions:
+
+1. What is using my space, across every drive?
+2. Which app does this belong to?
+3. Is it safe to delete?
+4. What has grown since last week?
+
+## What it fixes
+
+| Problem with WizTree | DiskLens Tool answer |
+|---|---|
+| Switching between disks is clunky | All drives sit side by side and stay loaded. Search and totals cover all of them. |
+| No idea what is unsafe to delete | Every item gets a rating and a plain reason. Anything unrecognised says "Unknown". |
+| One app is spread over many folders | One row per app, which opens to show every location it uses. |
+| No sense of change over time | A timeline that records growth by app and folder. |
+
+## Screens
+
+```
++----------------------------------------------------------------+
+| C: 204 GB free | D: 260 | E: 96 | F: 84 | G: 73     [search]   |
++----------------------------------------------------------------+
+|  Map  |  Apps  |  Files  |  What changed  |  Free up space   |
++----------------------------------------------------------------+
+|  Example app                                          total    |
+|    Program Files     app itself        Don't touch             |
+|    AppData\Local     cache             Safe                    |
+|    AppData\Roaming   settings          Your data               |
+|    Documents         your files        Your data               |
++----------------------------------------------------------------+
+```
+
+- **Map:** folders drawn inside folders, next to a sorted list, for one drive or all of them. Every block can be selected, at any depth. Soft colours, one per top folder, and few labels: an earlier version with strong outlines and a text card was too harsh and too wordy. Pointing at a block shows its path, what it is and its app.
+- **Files:** the biggest files, and space by type.
+- **Apps:** one total per app, split into the app itself, its settings and data, your files and saves, and folders elsewhere on your drives.
+- **What changed:** at the top, the space in use over time with a bar for each hour, day or month. Time before the first scan shows only new files, in another colour. Below on the left, files that appeared in the last day, 3 days, week or month, by the date they were created on the drive. On the right, which folders grew or shrank since an earlier scan, including space only Windows can open.
+- **Free up space:** one column, from safest to most careful: what is safe to clear in five groups that say what you would notice afterwards, the Recycle Bin, project folders ("For developers"), and the biggest things, only to look at, because most of a full disk is not junk. An earlier version had two panels side by side and ticked things by itself. Even a technical user found it confusing and did not trust it.
+- **Settings:** a button with its name on it at the top right. Every choice says what it does in everyday words.
+
+## Safety ratings
+
+| Rating | Meaning | Can DiskLens Tool remove it? |
+|---|---|---|
+| Safe | A known cache that the app recreates by itself, with nothing else in it | Yes |
+| Rebuildable | Comes back, but costs a download or a rebuild (`node_modules`, `target`) | Yes, but apart from the safe things, and saying what you have to do afterwards |
+| Your data | Documents, saves, settings, projects | Never suggested |
+| Don't touch | Windows or installed program files | Blocked; points to the proper uninstaller or tool |
+| Unknown | No rule matches | Never suggested |
+
+Every rating shows the rule behind it. Age or size alone never makes something Safe.
+
+A folder only counts as code junk when all of these hold:
+
+- The matching project file sits beside it, such as `package.json` or `Cargo.toml`.
+- In a Git project, Git ignores the folder and tracks nothing inside it.
+- Nothing in it is in use.
+
+Rules for what is offered:
+
+- **Nothing starts ticked.** Real tools on the test PC ran straight out of their `node_modules` and `.venv`, and ticking a whole group could have taken those too.
+- **Nobody gets signed out.** A cache that holds cookies, saved sign-ins or page storage is not offered. Steam keeps them in its web cache, so only the plain cache folders inside it are listed. This is checked again just before anything moves.
+- **Nothing installed.** Packages that pip or npm installed are never offered, only the downloads they kept.
+- **Not if the maker says no.** uv asks people not to delete its cache by hand. Playwright's folders and the Hugging Face cache hold things in use. None of them are offered.
+- **Not while the app is open.**
+
+## Removing things
+
+- Items go to the Recycle Bin, with a list to review first. There is no silent permanent delete. If Windows can't recycle an item, DiskLens Tool stops and says so.
+- The app shows "moved to the bin" and "actually freed" separately, because space only returns when the bin is emptied.
+- Just before removal it checks that the item is still the same one that was scanned.
+- It never follows shortcuts or junctions into another folder.
+- "Put back" moves everything to where it was. It never replaces something that is there now. The list survives a restart and ends when the bin is emptied.
+- Emptying the bin has its own question, and is refused if the bin changed since it was shown.
+
+## How scanning works
+
+### What was measured (no admin rights)
+
+| Test | Result |
+|---|---|
+| Windows + both Program Files: 664,992 files, 199,954 folders | 62.9 s |
+| Program Files only: 394,330 files | 7.5 s, 7.5 s and 8.1 s |
+| Size if shared files are counted twice | 179.3 GB |
+| Real size | 164.4 GB |
+| Reading the whole Windows change log for C: | under 0.1 s |
+
+Sizes use the same units as File Explorer.
+
+The cost is opening folders, not reading the disk. Each open takes about half a millisecond whichever Windows call is used, and the Windows folder alone holds 146,000 of them. So the way to be fast is to re-read only the folders that changed.
+
+How far back the change log reached at the time of the test:
+
+| Drive | Reaches back |
+|---|---|
+| C: | 0.8 hours |
+| E: | 17.8 hours |
+| D: | 12 days |
+| F: | 100 days |
+| G: | no log (exFAT) |
+
+This is one reading, taken while C: was busy, so the C: figure will vary.
+
+### What that means
+
+1. **First scan:** a normal walk of each drive, with results appearing as it runs.
+2. **Later launches:** show the saved results at once, then refresh.
+3. **While the app is open:** it reads the change log every 30 seconds and remembers which folders changed, so a refresh works however long it stays open. The notes are saved when it closes.
+4. **Gaps:** if the log has rolled over since the app closed, a refresh is not possible and the button says "Rescan". DiskLens Tool never guesses.
+5. **G: and other exFAT drives:** always rescanned, because they have no change log.
+6. **Background helper (optional, not built):** would keep reading the log while the app is closed. Making the log bigger is a lighter way to get the same thing. That needs admin once: `fsutil usn createjournal m=1073741824 a=134217728 C:` lets it grow to about 1 GB. Microsoft documents that this keeps the existing log.
+7. **Fast scan (optional, asks for admin):** reads the NTFS file table directly, as WizTree does. See below.
+
+### Quick refresh
+
+The change log gives ID numbers but no names. The saved scan knows every folder's ID. A refresh rereads only these, and keeps the rest:
+
+- folders the log names
+- folders holding a file that is still being written, because Windows logs such a file once, however much it then grows
+- folders holding a file of 64 MB or more, for virtual disks that stay open for weeks
+- every folder holding a file that gained or lost a name (hard links)
+
+New folders are walked in full. Moved folders are recognised by ID and keep their contents. The result has to be exactly what a full scan gives; the tests check that after random changes.
+
+Three things Windows gets wrong, and what DiskLens Tool does:
+
+| Windows | DiskLens Tool |
+|---|---|
+| Lists an old size for a file that is still being written (1 MB for one of 21 MB) | Asks the file itself |
+| Brings only one name of a hard-linked file up to date | Asks the file when its names disagree |
+| Shows Store apps a mix of two places in AppData, and only one of them if the folder is opened by ID | Opens by the last known path first, checks the ID, and uses the ID alone only if the folder moved |
+| Shows a different AppData to programs that a Store app started | If a folder of 10 MB or more seems gone but still opens at its old place, it gives up on the refresh and asks for a full scan |
+
+### Fast scan
+
+- The app starts a second copy of itself that may only read file tables. Windows asks for permission, and the window itself never runs as admin.
+- The two talk over a pipe with a random name that only you and administrators can open, and the app checks that the other end is the copy it started. The helper ends when the window closes.
+- The result is saved like any other scan. A quick refresh then catches up with whatever changed while it was being read.
+- Folders that Windows hides from normal users, such as restore points, get their real size. Later refreshes keep that size until the next fast scan.
+- If anything fails, a normal scan runs instead. Saying no to Windows is fine and shows no error.
+
+Checked against Linux's NTFS tools on four made-up drives (different block sizes, hard links, sparse and compressed files): every folder and file count matched. Run on real drives on 1 January 2027, from the saved scans:
+
+| Drive | Normal scan | Fast scan |
+|---|---|---|
+| C: (Windows) | 165 s | about 8 s, including the permission question |
+| E: 612 GB | 18.7 s | 3.5 s |
+| D: 840 GB | 4.9 s | 1.9 s |
+
+### Places to ignore
+
+Settings can ignore Downloads, Windows' own files or any folder. The saved scan always holds everything, so showing a place again needs no new scan. What changed keeps comparing everything, and says how much of it is in places you ignore. Nothing that contains an ignored place is offered for clearing.
+
+### Counting correctly
+
+- Files with several names (hard links) count once.
+- Online-only OneDrive files count as zero.
+- Compressed files use their real size on disk.
+- Folders that can't be read are listed, not hidden.
+
+## Linking folders to apps
+
+Strongest evidence first:
+
+1. Windows Store package name
+2. The install folder recorded by Windows
+3. A rule written for that app
+4. Matching app, publisher or program name, shown as "probably"
+
+Anything left over goes under "No app found", which is where leftovers from uninstalled apps show up. You can correct a match, and the correction is remembered.
+
+## What changed
+
+- Every scan saves the size of each folder of 10 MB or more in a local database. Full scans are all kept. While the app is open, the space in use on each drive is noted every hour, and sooner when it changes a lot. After 2 days one note an hour is kept. Refreshes are thinned to one an hour, then one a day after 2 days and one a week after 60.
+- One download becomes one row: DiskLens Tool goes down to the folder that holds most of the change, and keeps many small parts of one thing together.
+- Space in use that the scan could not open is compared too. On one test PC this was the biggest change, from restore points.
+- History starts the day DiskLens Tool is installed; earlier growth can't be recovered.
+- From the first scan, new files are found by their creation date. This misses files that only grew, and the page says so.
+
+## Technology
+
+- **Rust** for scanning, rules and the background helper.
+- **Tauri 2** for the window, using the WebView2 already in Windows 11.
+- **SQLite** for the index and history.
+- No account, no telemetry, and nothing leaves the PC.
+
+[Blood](https://github.com/anomalyco/blood) came first: the project started as a search for something useful to build with it. Its Windows support was still experimental in December 2026, and an app that lists and moves people's files needs a settled base there, so this one is in Rust.
+
+## Targets to prove
+
+| Item | Target |
+|---|---|
+| Window open with last results | under 1 second |
+| Background helper memory | under 20 MB |
+| Installer | under 15 MB |
+| Main window memory | measured and published; WebView2 makes this the hardest one |
+
+## Testing
+
+- Compare totals with WinDirStat on the same folders.
+- Run removal tests only on throwaway folders, with decoys such as a real project folder named `target`.
+- Test hard links, junctions, very long paths, locked files and a drive unplugged mid-scan.
+
+## Build order
+
+Done so far: 1 to 5, the What changed page and chart of 6, and the fast scan of 7.
+
+1. Scanner, saved index and correct totals. Save a snapshot on every scan from here on, so history starts early.
+2. All-drives window with Map and search.
+3. Free up space.
+4. Quick refresh: re-read only the folders in Windows' change log.
+5. Apps view.
+6. What changed, then a chart over time and the background helper.
+7. Fast scan, installer and signing.
+
+## Other tools and reusable parts
+
+| Project | Licence | Use |
+|---|---|---|
+| [WinDirStat](https://github.com/windirstat/windirstat) | GPL-3.0 | Reference for correct totals |
+| [FolderTrace](https://github.com/FlagPoleOG/FolderTrace) | MIT | Ideas for leftover detection |
+| [Prun](https://github.com/Devlooper8/prun) | Apache-2.0 | Code-junk rules covering about 26 ecosystems |
+| [Winapp2](https://github.com/MoscaDotTo/Winapp2) | CC BY-SA 4.0 | Thousands of app cache locations; check licence terms before bundling |
+| [AppManager](https://github.com/LancerComet/AppManager) | None stated | Closest to the Apps view, but its code can't be reused |
+
+## The name
+
+DiskLens Tool, chosen on 1 January 2027. The code, its settings folder and its environment variables keep the short form, `disklens`.
+
+Others use the first word too: two open-source Windows disk analyzers, [kxdyh/Disklens](https://github.com/kxdyh/Disklens) and [AriesYB/disklens](https://github.com/AriesYB/disklens), and [disklens.app](https://disklens.app/), a closed-source one for Windows and Mac.

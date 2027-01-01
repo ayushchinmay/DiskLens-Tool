@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The window may call DiskLens Tool's own commands and nothing else of note",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}
