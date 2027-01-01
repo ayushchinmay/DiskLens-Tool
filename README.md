@@ -80,9 +80,9 @@ Lost 20 GB overnight? Click a bar in the graph to see what arrived that day, or 
 
 ### Apps
 
-The program, its settings, its cache and your own files, added up for each app. Folders that match nothing you have installed are listed as **No app found**, which is where leftovers show up.
+The program, its settings, its cache and your own files, added up for each app. Pick one to see where its space goes, and how much of it is safe to clear. Folders that match nothing you have installed are listed as **No app found**, which is where leftovers show up.
 
-<img src="docs/images/apps.png" alt="The Apps page: Google Chrome uses 6.1 GB in two places, and 3.4 GB of it is safe to clear">
+<img src="docs/images/apps.png" alt="The Apps page: Google Chrome uses 6.1 GB in two places, drawn as bands from the app to its folders, and 3.4 GB of it is safe to clear">
 
 ### Files
 
