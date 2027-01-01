@@ -13,7 +13,9 @@ A free, open-source disk space app for Windows, made for everyone and not only f
 ![Built with Rust and Tauri](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-9b87f5?style=flat-square)
 ![No tracking](https://img.shields.io/badge/tracking-none-eb5f5f?style=flat-square)
 
-**[Download for Windows](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe)**
+<a href="https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe"><img src="docs/images/install.svg" alt="Install for Windows" width="270"></a>
+
+<sub>Latest release · Windows 10 and 11 · 12 MB · [What's new and checksum](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest)</sub>
 
 [Features](#features) · [Take a look](#take-a-look) · [Get started](#get-started) · [How to](#how-to) · [Is it safe?](#is-it-safe) · [Troubleshooting](#troubleshooting)
 
@@ -83,9 +85,11 @@ What kinds of files fill a drive, and the biggest ones first.
 
 ## Get started
 
-**[Download DiskLens-Tool.exe](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe)** for 64-bit Windows 10 or 11. It is one file of about 12 MB, and there is nothing to install.
+<a href="https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe"><img src="docs/images/install.svg" alt="Install for Windows" width="270"></a>
 
-1. Save it wherever you like, and open it.
+The button downloads `DiskLens-Tool.exe` from the [latest release](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest), for 64-bit Windows 10 or 11. It is one file of about 12 MB that runs as it is, with no setup to click through.
+
+1. Save the file wherever you like, and open it.
 2. Press **Scan all drives**. Scanning only looks. It never changes your files.
 
 > [!IMPORTANT]
