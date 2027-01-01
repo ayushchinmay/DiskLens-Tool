@@ -3,6 +3,7 @@
 import { call, $, el, icon, key } from './kit.js';
 
 let app;                   // what main.js lends us
+let trouble = '';          // what went wrong, said where the user is looking
 export let chosen = {};
 const heard = [];
 
@@ -22,11 +23,17 @@ export async function set(some) {
   chosen = { ...chosen, ...some };
   try { await call('set_settings', { new: chosen }); } catch (e) {
     chosen = was;
-    app.say(String(e));
+    tell(String(e));
   }
   for (const f of heard) f(chosen);
   if ('skip' in some || 'skipDownloads' in some || 'skipWindows' in some) await app.recount();
   if ($('ask').open && $('ask').className === 'settings') draw();
+}
+
+function tell(text) {
+  if (!$('ask').open || $('ask').className !== 'settings') return app.say(text);
+  trouble = text;
+  draw();
 }
 
 const same = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -39,6 +46,7 @@ export const unskip = (path) => set({ skip: chosen.skip.filter((p) => !same(p, p
 function open() {
   const d = $('ask');
   d.className = 'settings';
+  trouble = '';
   draw();
   d.onclose = () => { d.className = ''; };
   // A click beside it closes it. Nothing here needs saving.
@@ -76,10 +84,12 @@ function draw() {
         el('span', { className: 'path' }, p),
         key(el('button', { className: 'pill', ariaLabel: `Stop ignoring ${p}`, onclick: () => unskip(p) }, 'Remove'), `skip ${p}`))),
       el('div', { className: 'line' }, key(el('button', { className: 'pill', onclick: async () => {
+        trouble = '';
         const path = await call('pick_folder');
-        if (path && path.length <= 3) return app.say('A whole drive can\'t be ignored.');
+        if (path && path.length <= 3) return tell('A whole drive can\'t be ignored. Choose a folder on it.');
         if (path) await skip(path);
       } }, icon('folder'), 'Choose a folder to ignore'), 'add'))),
+    trouble ? el('p', { className: 'note', role: 'alert' }, icon('warn'), el('span', {}, trouble)) : '',
     el('h3', {}, 'Scanning'),
     el('div', { className: 'lines' },
       turn('fast', 'Faster full scans', 'Windows asks for your permission before each one. It only reads your drives.')),

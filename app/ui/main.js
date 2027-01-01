@@ -23,6 +23,7 @@ let found = null;         // search results, when searching
 const lastPlace = {};     // where you were on each drive
 let past = [], future = [];
 let asked = 0;            // drops answers that arrive after you've moved on
+let looking = 0;          // the same for searches
 
 // ---- moving around ----
 
@@ -36,6 +37,7 @@ async function go(to, { remember = true, as = mode, choose } = {}) {
   apps.look('');
   files.look('');
   found = null;
+  looking++;
   hideTip();
   say('');
   await refresh({ choose, arrive: same });
@@ -43,6 +45,8 @@ async function go(to, { remember = true, as = mode, choose } = {}) {
 
 async function refresh(how) {
   const mine = ++asked;
+  // The other pages ask for what they show themselves.
+  if (mode !== 'map') { view = null; return draw(how); }
   const drive = drives.find((d) => path && d.root === rootOf(path));
   let next;
   if (drive && !drive.scannedAt) {
@@ -198,8 +202,9 @@ async function tick() {
       const old = before.get(d.root);
       if (d.problem && d.problem !== old?.problem) say(`${d.root.slice(0, 2)} ${d.problem}`);
     }
-    if (path && !drives.some(mine)) { say('That drive was disconnected.'); await go(''); }
-    else if (!view || ((finished || changed || watching) && !found)) await refresh();
+    if (path && !drives.some(mine)) { await go(''); say('That drive was disconnected.'); }
+    else if (found && (finished || changed)) await search();
+    else if (!found && ((mode === 'map' && !view) || finished || changed || watching)) await refresh();
     else { drawDrives(); drawBar(); }
     if (mode === 'changes') changes.show(path && rootOf(path), drives);
   } catch (e) { say(String(e)); }
@@ -225,19 +230,24 @@ async function start(full = false, fast = false) {
 let typing;
 $('search').addEventListener('input', () => {
   clearTimeout(typing);
-  typing = setTimeout(async () => {
+  typing = setTimeout(() => {
     const text = $('search').value;
     if (mode === 'apps') return apps.look(text);
     if (mode === 'files') return files.look(text);
-    const mine = ++asked;
-    if (!text.trim()) { found = null; return refresh(); }
-    const got = await call('search', { text });
-    if (mine !== asked) return;
-    if (mode !== 'map') { past.push([path, mode]); mode = 'map'; }
-    found = got;
-    draw();
+    return search();
   }, 150);
 });
+async function search() {
+  const text = $('search').value;
+  const mine = ++looking;
+  if (!text.trim()) { found = null; return refresh(); }
+  let got;
+  try { got = await call('search', { text }); } catch (e) { return say(String(e)); }
+  if (mine !== looking) return;
+  if (mode !== 'map') { past.push([path, mode]); future = []; mode = 'map'; }
+  found = got;
+  draw();
+}
 
 $('to-map').onclick = () => go(path, { as: 'map' });
 for (const p of ['apps', 'files', 'changes', 'space']) $(`to-${p}`).onclick = () => go(path && rootOf(path), { as: p });
@@ -247,7 +257,7 @@ const lent = {
   scan: () => start(),
   scanFast: () => start(false, true),
   openInMap: (p, choose) => go(p, { as: 'map', choose }),
-  recount: async () => { for (const p of [space, apps, files, changes, look]) p.stale(); await refresh(); },
+  recount: async () => { for (const p of [space, apps, files, changes, look]) p.stale(); await (found ? search() : refresh()); },
   openSpace: (root) => go(root, { as: 'space' }),
 };
 for (const p of [look, space, apps, files, changes]) p.begin(lent);
@@ -265,12 +275,16 @@ function step(from, to) {
   const [place, as] = from.pop();
   go(place, { remember: false, as });
 }
-addEventListener('mouseup', (e) => { if (e.button === 3) back(); if (e.button === 4) forward(); });
+addEventListener('mouseup', (e) => { if (document.querySelector('dialog[open]')) return; if (e.button === 3) back(); if (e.button === 4) forward(); });
 addEventListener('keydown', (e) => {
   const inSearch = document.activeElement === $('search');
   if (document.querySelector('dialog[open]')) return;
-  if (e.ctrlKey && e.key === 'f') { e.preventDefault(); $('search').select(); }
-  else if (e.key === 'Escape' && (found || inSearch)) { $('search').value = ''; found = null; apps.look(''); files.look(''); refresh(); $('search').blur(); }
+  const letter = e.ctrlKey && !e.altKey ? e.key.toLowerCase() : '';
+  // Keys of the browser inside the window. Loading the page again would hide
+  // a clean-up that is still going.
+  if (['r', 'p', 'g', 'u', 'j', 's', 'o'].includes(letter) || ['F3', 'F7'].includes(e.key)) e.preventDefault();
+  else if (letter === 'f') { e.preventDefault(); $('search').select(); }
+  else if (e.key === 'Escape' && (found || inSearch)) { $('search').value = ''; found = null; looking++; apps.look(''); files.look(''); refresh(); $('search').blur(); }
   else if (e.altKey && e.key === 'ArrowLeft') back();
   else if (e.altKey && e.key === 'ArrowRight') forward();
   else if (e.key === 'F5') { e.preventDefault(); start(e.ctrlKey); }

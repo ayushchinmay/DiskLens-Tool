@@ -18,7 +18,8 @@ let data = null;
 let range = localStorage.getItem('graph range') || 'month';
 let edges = [];
 let old = true;
-let loading = false;
+let loading = 0;           // questions not answered yet
+let asked = 0;
 let loadedAt = 0;
 let chosen = -1;           // the stretch of time picked with a click
 let at = -1;               // the one pointed at
@@ -52,16 +53,18 @@ function cut() {
 }
 
 async function load() {
-  loading = true;
+  loading++;
   old = false;
+  const mine = ++asked;
   const want = cut();
   try {
     const got = await call('past', { edges: want });
+    // Another stretch was chosen meanwhile.
+    if (mine !== asked) return;
     if (chosen >= 0 && (want.length !== edges.length || want[chosen] !== edges[chosen])) chosen = -1;
     data = got;
     edges = want;
-  } catch (e) { app.say(String(e)); }
-  loading = false;
+  } catch (e) { app.say(String(e)); } finally { loading--; }
   loadedAt = Date.now();
   if (!$('changes').hidden) draw();
 }
@@ -116,7 +119,7 @@ function ticks(low, high, most = 3) {
   return list;
 }
 
-const round = (text) => text.replace('.0 ', ' ');
+const round = (text) => text.replace(/[.,]0 /, ' ');
 const s = (tag, attrs, ...kids) => {
   const e = document.createElementNS(SVG, tag);
   for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -185,7 +188,7 @@ function draw() {
     }
   }
   const from = x(Math.max(start, began));
-  if (from - LEFT > 260) {
+  if (Number.isFinite(began) && from - LEFT > 260) {
     const day = new Date(began * 1000).toLocaleDateString([], { day: 'numeric', month: 'long' });
     svg.append(s('text', { class: 'note', x: LEFT + (from - LEFT) / 2, y: LINE / 2 + 2, 'text-anchor': 'middle' }, `Tracking began on ${day}`));
   }
@@ -253,7 +256,7 @@ function draw() {
         nets ? el('span', { className: 'k5' }, el('i', {}), 'Uses less') : null,
         dated ? el('span', { className: 'k3', title: `DiskLens Tool wasn't keeping track then. These are files that appeared that ${what} and are still here.` }, el('i', {}), nets ? 'New files, before DiskLens Tool kept track' : `New files each ${what}`) : null),
       el('div', { className: 'kinds', role: 'group', ariaLabel: 'How far back' }, ...RANGES.map((r) => {
-        const b = key(el('button', { onclick: () => { if (range === r.id) return; range = r.id; localStorage.setItem('graph range', r.id); chosen = -1; app.pick(null); load(); } }, r.text), `range ${r.id}`);
+        const b = key(el('button', { onclick: () => { if (range === r.id) return; range = r.id; localStorage.setItem('graph range', r.id); chosen = -1; app.pick(null); for (const p of b.parentElement.children) p.setAttribute('aria-pressed', String(p === b)); load(); } }, r.text), `range ${r.id}`);
         b.setAttribute('aria-pressed', String(r.id === range));
         return b;
       }))),

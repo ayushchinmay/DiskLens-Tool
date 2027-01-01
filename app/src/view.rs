@@ -6,7 +6,7 @@ use crate::store::{now, Scanned, Store, Work};
 use disklens_core::age::{ages, group, latest, Ages};
 use disklens_core::apps::{self, How, Role};
 use disklens_core::changes;
-use disklens_core::clean::{self, Group, Safety};
+use disklens_core::clean::{self, lookup, Group, Safety};
 use disklens_core::explain::{explain, tip, Kind, WORTH_SHOWING};
 use disklens_core::kinds::Pattern;
 use disklens_core::places::{within, Places};
@@ -740,6 +740,39 @@ pub struct SpotView {
     clear: u64,
     /// What it is and what to do about it, when that is worth saying.
     tip: Option<String>,
+    files: u64,
+    /// The biggest things in it.
+    inside: Vec<Peek>,
+}
+
+/// The few biggest things in a folder that are worth naming. A folder that is
+/// nearly all there is gives way to what is in it.
+fn biggest(t: &Tree, id: DirId, deep: u32) -> Vec<(Peek, bool)> {
+    let least = (t.dirs[id as usize].total_bytes / 25).max(1);
+    let dirs = t.child_dirs(id).iter().take(3).map(|&c| {
+        let d = &t.dirs[c as usize];
+        (d.total_bytes, d.name, Some(c))
+    });
+    let files = t.child_files(id).iter().take(3).map(|&f| {
+        let f = &t.files[f as usize];
+        (f.bytes, f.name, None)
+    });
+    let mut all: Vec<_> = dirs.chain(files).filter(|i| i.0 >= least).collect();
+    all.sort_by_key(|i| std::cmp::Reverse(i.0));
+    all.truncate(3);
+    if let (&[(_, _, Some(only))], true) = (&all[..], deep > 0) {
+        let inner = biggest(t, only, deep - 1);
+        // Loose files say less than the name of the folder they are in.
+        if inner.iter().filter(|i| i.1).count() > 1 {
+            return inner;
+        }
+    }
+    all.into_iter()
+        .map(|(bytes, name, dir)| {
+            let name = t.name_text(name);
+            (Peek { name, bytes }, dir.is_some())
+        })
+        .collect()
 }
 
 pub fn apps(store: &Store) -> AppsView {
@@ -783,6 +816,12 @@ pub fn apps(store: &Store) -> AppsView {
         let (what, advice) = tip(t, root, &s.path).filter(|_| s.bytes >= WORTH_SHOWING)?;
         Some(format!("{what} {advice}"))
     };
+    let look = |s: &apps::Spot| {
+        let (root, t) = trees.iter().find(|t| within(&s.path, t.0))?;
+        let id = lookup(t, root, &s.path)?;
+        let inside = biggest(t, id, 4).into_iter().map(|i| i.0).collect();
+        Some((t.dirs[id as usize].total_files, inside))
+    };
     let apps = all
         .into_iter()
         .enumerate()
@@ -792,8 +831,11 @@ pub fn apps(store: &Store) -> AppsView {
                 .spots
                 .into_iter()
                 .enumerate()
-                .map(|(n, s)| SpotView {
+                .map(|(n, s)| (n, look(&s).unwrap_or_default(), s))
+                .map(|(n, (files, inside), s)| SpotView {
                     tip: advise(&s),
+                    files,
+                    inside,
                     clear: clear.get(&(a, n)).map_or(0, |&c| c.min(s.bytes)),
                     bytes: s.bytes,
                     role: match s.role {

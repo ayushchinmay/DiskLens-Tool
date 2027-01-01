@@ -21,6 +21,7 @@ let seen = '';             // what `data` was asked about
 let meter = null;          // the progress bar on screen
 let working = null;        // a clean-up in progress
 let result = null;         // how the last one went
+let returning = false;     // putting things back
 const picked = new Map();  // what the user ticked: 'set file' to both
 
 const id = (t, f) => `${t.id} ${f.id}`;
@@ -219,22 +220,25 @@ function outcome() {
     el('b', {}, title), words ? el('p', {}, words) : null,
     r.left?.length ? el('details', { open: !r.count && !r.back }, el('summary', {}, `${plural(r.left.length, 'file')} stayed where ${r.left.length > 1 ? 'they were' : 'it was'}`),
       ...r.left.slice(0, 30).map((l) => el('p', { title: l.path }, el('b', {}, l.title), ` ${l.why}`))) : null,
-    (r.count || r.left?.length) && data.undo ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', onclick: putBack }, 'Put back'), 'back')) : null,
+    (r.count || r.left?.length) && data.undo ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', disabled: returning, onclick: putBack }, returning ? 'Putting back' : 'Put back'), 'back')) : null,
     key(el('button', { className: 'icon', title: 'Dismiss', ariaLabel: 'Dismiss', onclick: () => { result = null; page.redraw(); } }, '×'), 'dismiss'));
 }
 
 function undoLine() {
   if (!data.undo || data.running || working) return null;
   return el('div', { className: 'item undo' }, el('span', { className: 'label' }, el('b', {}, `${plural(data.undo, 'file')} cleared here`), el('small', {}, 'Changed your mind? This puts them back where they were.')),
-    key(el('button', { className: 'pill', onclick: putBack }, 'Put back'), 'back'));
+    key(el('button', { className: 'pill', disabled: returning, onclick: putBack }, returning ? 'Putting back' : 'Put back'), 'back'));
 }
 
 async function putBack() {
-  if (working) return;
+  if (working || returning) return;
+  returning = true;
   app.say('');
+  page.redraw();
   try {
     const [back, left] = await call('put_back', { roots: drives.map((d) => d.root), copies: true });
     result = { back, left };
   } catch (e) { app.say(String(e)); }
+  returning = false;
   await app.recount();
 }

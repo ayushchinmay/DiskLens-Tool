@@ -1,6 +1,8 @@
 // App icons. Each is asked for once, when it first comes on screen.
-import { call, el } from './kit.js';
+import { call, el, icon } from './kit.js';
 
+// Two rows have no program behind them to take a picture from.
+const OWN = { Windows: 'app', 'Temporary files': 'clock' };
 const pictures = new Map();  // by app: an image, or null when there is none
 const queue = [];
 let fetching = 0;
@@ -11,8 +13,9 @@ const seen = new IntersectionObserver((list) => {
 });
 
 export function face(a, big = false) {
-  const f = el('span', { className: `face${big ? ' big' : ''}`, ariaHidden: 'true' }, (a.name.match(/[\p{L}\p{N}]/u)?.[0] || '?').toUpperCase());
+  const f = el('span', { className: `face${big ? ' big' : ''}`, ariaHidden: 'true' }, OWN[a.name] ? icon(OWN[a.name]) : (a.name.match(/[\p{L}\p{N}]/u)?.[0] || '?').toUpperCase());
   f.app = a;
+  if (OWN[a.name]) return f;
   if (pictures.get(a.name)) wear(f); else if (!pictures.has(a.name) && a.icons.length) seen.observe(f);
   return f;
 }
@@ -30,7 +33,7 @@ async function fetchNext() {
     picture(name, icons).then((c) => {
       if (!c) return;
       pictures.set(name, c);
-      for (const f of document.querySelectorAll('.face')) if (f.app.name === name && !f.classList.contains('real')) wear(f);
+      for (const f of document.querySelectorAll('.face')) if (f.app?.name === name && !f.classList.contains('real')) wear(f);
     }).catch(() => {}).finally(() => { fetching--; fetchNext(); });
   }
 }

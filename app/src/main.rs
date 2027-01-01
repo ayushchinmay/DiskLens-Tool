@@ -184,7 +184,7 @@ fn theme_of(s: &Settings) -> Option<Theme> {
 #[tauri::command(async)]
 fn pick_folder(window: WebviewWindow) -> Option<String> {
     let owner = window.hwnd().map_or(0, |h| h.0 as isize);
-    let ask = move || disklens_core::picker::pick_folder(owner, "Leave out a folder");
+    let ask = move || disklens_core::picker::pick_folder(owner, "Choose a folder to ignore");
     std::thread::spawn(ask).join().ok().flatten()
 }
 
@@ -386,6 +386,8 @@ fn main() {
             .min_inner_size(820.0, 520.0)
             .data_directory(data.join("window"))
             .theme(chosen)
+            // Ctrl+R would load the page again and hide a clean-up in progress.
+            .browser_accelerator_keys(false)
             .visible(false)
             .build()?;
         let theme = window.theme().unwrap_or(Theme::Light);

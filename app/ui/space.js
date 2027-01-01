@@ -35,6 +35,7 @@ let loading = false;
 let loadedAt = 0;
 let working = null;        // a clean-up in progress
 let result = null;         // how the last one went
+let returning = false;     // putting things back
 const picked = new Set();  // what the user ticked, by path
 const open = new Set();    // groups and things shown in full
 const all = new Set();     // kinds listed to the end
@@ -117,18 +118,24 @@ function safe(mine) {
   const on = free.filter((o) => picked.has(o.path));
   const shut = [...new Set(list.filter((o) => o.open).map((o) => o.close))];
   const locked = list.filter((o) => o.admin);
+  // What to say first: what can go now, later, or not from here.
+  const [head, say] = free.length ? [size(total(free)), 'is safe to clear']
+    : shut.length ? [size(total(list.filter((o) => o.open))), `can go once you close ${words(shut)}`]
+      : locked.length ? [size(total(locked)), 'can go, but only an administrator can remove it'] : ['All clear', 'There are no leftovers worth clearing.'];
   const notYet = mine.filter((d) => !d.scannedAt).map((d) => d.root.slice(0, 2));
   return el('section', { className: 'panel', ariaLabel: 'Safe to clear' },
     el('header', {},
-      el('strong', {}, free.length ? size(total(free)) : shut.length ? size(total(list.filter((o) => o.open))) : 'All clear'),
-      el('span', {}, free.length ? 'is safe to clear' : shut.length ? `can go once you close ${words(shut)}` : 'There are no leftovers worth clearing.'),
+      el('strong', {}, head), el('span', {}, say),
       list.length ? el('p', {}, 'Your files, programs, games and sign-ins all stay. Everything goes to the Recycle Bin first, so you can put it back.') : null,
       shut.length && free.length ? el('p', { className: 'wait' }, icon('warn'), `${words(shut)} ${shut.length > 1 ? 'are' : 'is'} open. Close ${shut.length > 1 ? 'them' : 'it'} to clear another ${size(total(list.filter((o) => o.open)))}.`) : null,
-      locked.length ? el('p', { className: 'wait' }, icon('warn'), `Another ${size(total(locked))} of temporary files can only be removed by an administrator.`) : null,
+      locked.length && (free.length || shut.length) ? el('p', { className: 'wait' }, icon('warn'), `Another ${size(total(locked))} can only be removed by an administrator.`) : null,
       notYet.length ? el('p', {}, `${words(notYet)} ${notYet.length > 1 ? 'have' : 'has'} not been scanned, so ${notYet.length > 1 ? 'they are' : 'it is'} not in here.`) : null),
-    list.length ? el('div', { className: 'rows' }, ...GROUPS.map((g) => group(g, list.filter((o) => o.group === g.key)))) : null,
-    list.length ? action(on, el('button', { className: 'pill', disabled: !free.length || !!working, onclick: () => pick(free, on.length < free.length) }, on.length < free.length || !free.length ? 'Select all' : 'Select none')) : null);
+    list.length ? el('div', { className: 'rows' }, ...GROUPS.map((g) => [g, list.filter((o) => o.group === g.key)]).sort((a, b) => gain(b[1]) - gain(a[1])).map((g) => group(...g))) : null,
+    list.length ? action(on, key(el('button', { className: 'pill', disabled: !free.length || !!working, onclick: () => pick(free, on.length < free.length) }, on.length < free.length || !free.length ? 'Select all' : 'Select none'), 'all')) : null);
 }
+
+/// What a group gives now. What has to wait comes after that.
+const gain = (list) => total(list.filter(can)) || -1 / (1 + total(list));
 
 function group(g, list) {
   if (!list.length) return null;
@@ -227,7 +234,7 @@ function bin() {
     key(el('button', { className: 'pill', disabled: !!working, onclick: askEmpty }, 'Empty'), 'empty')),
   ours.length && !result?.count ? el('div', { className: 'inner' }, el('div', { className: 'item' },
     el('span', { className: 'label' }, el('b', {}, `${plural(ours.reduce((n, b) => n + b.undo, 0), 'thing')} cleared here`), el('small', {}, 'Something not right? This puts them back where they were.')),
-    key(el('button', { className: 'pill', disabled: !!working || loading, onclick: putBack }, 'Put back'), 'put back'))) : null)));
+    key(el('button', { className: 'pill', disabled: !!working || loading, onclick: putBack }, returning ? 'Putting back' : 'Put back'), 'put back'))) : null)));
 }
 
 // ---- project folders ----
@@ -281,7 +288,7 @@ async function watch() {
   working = null;
   picked.clear();
   $('space').scrollTop = 0;
-  await load();
+  await app.recount();
 }
 
 function outcome() {
@@ -295,19 +302,21 @@ function outcome() {
     el('b', {}, title), text ? el('p', {}, text) : null,
     r.left?.length ? el('details', { open: r.left.length < 4 }, el('summary', {}, `${plural(r.left.length, 'thing')} stayed where ${r.left.length > 1 ? 'they were' : 'it was'}`),
       ...r.left.slice(0, 30).map((l) => el('p', { title: l.path }, el('b', {}, l.title), `${l.bytes ? `, ${size(l.bytes)}.` : ''} ${l.why}`))) : null,
-    r.count && undo().length ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', onclick: putBack }, 'Put it all back'), 'back')) : null,
+    r.count && undo().length ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', disabled: returning, onclick: putBack }, returning ? 'Putting it back' : 'Put it all back'), 'back')) : null,
     key(el('button', { className: 'icon', title: 'Dismiss', ariaLabel: 'Dismiss', onclick: () => { result = null; draw(); } }, '×'), 'dismiss'));
 }
 
 async function putBack() {
   if (loading || working) return;
-  loading = true;
+  loading = returning = true;
   app.say('');
+  draw();
   try {
     const [back, left] = await call('put_back', { roots: undo().map((b) => b.root), copies: false });
     result = { back, left };
   } catch (e) { app.say(String(e)); }
-  await load();
+  loading = returning = false;
+  await app.recount();
 }
 
 async function askEmpty() {
@@ -335,7 +344,8 @@ async function askEmpty() {
   let after = null;
   try { await call('empty_bins', { seen: seen.map((b) => [b.root, b.items]) }); after = before; } catch (e) { app.say(String(e)); }
   result = after == null ? null : { emptied: after };
-  await load();
+  loading = false;
+  await app.recount();
 }
 
 // ---- the biggest things, to look at ----
@@ -367,8 +377,8 @@ function kind(k) {
 
 function thing(t) {
   const shown = open.has(t.path);
-  const going = offers(true).filter((o) => inside(o.path, t.path));
-  const covered = offers(true).some((o) => inside(t.path, o.path));
+  const going = offers(true).filter((o) => can(o) && inside(o.path, t.path));
+  const covered = offers(true).some((o) => can(o) && inside(t.path, o.path));
   const clear = covered ? 'You can clear this at the top of this page.' : going.length ? `You can clear ${size(total(going))} of it at the top of this page.` : '';
   return el('div', { className: 'thing' },
     key(el('button', { className: 'item', title: t.path, ariaExpanded: String(shown), onclick: () => toggle(t.path) },
@@ -378,6 +388,6 @@ function thing(t) {
       el('p', {}, `${t.what} ${covered ? clear : t.advice}${!covered && clear ? ` ${clear}` : ''}`),
       t.inside.length ? el('ul', {}, ...t.inside.map((i) => el('li', {}, el('span', {}, i.name), el('span', { className: 'size' }, size(i.bytes)), el('i', { style: { width: `${(i.bytes / t.bytes) * 100}%` } })))) : null,
       el('div', { className: 'buttons' },
-        t.isFile ? null : el('button', { className: 'pill', onclick: () => app.openInMap(t.path) }, 'See it in the map'),
+        t.isFile ? null : el('button', { className: 'pill', onclick: () => app.openInMap(t.path) }, 'See it on the map'),
         el('button', { className: 'pill', onclick: () => app.reveal(t) }, 'Show in File Explorer'))) : null);
 }

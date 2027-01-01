@@ -148,16 +148,18 @@ let hole = 0, edge = [];
 function ringOut() {
   const r = Math.max(40, Math.min(wide, high) / 2 - 8);
   hole = r * 0.25;
-  const each = (r - hole) / THICK.reduce((a, b) => a + b);
-  edge = THICK.reduce((list, t) => [...list, list.at(-1) + t * each], [hole]);
+  const rings = full ? THICK : THICK.slice(0, 4);
+  const least = full ? 2.5 : 6;
+  const each = (r - hole) / rings.reduce((a, b) => a + b);
+  edge = rings.reduce((list, t) => [...list, list.at(-1) + t * each], [hole]);
   const whole = tops.reduce((s, t) => s + (t.bytes || 0), 0) || 1;
   const go = (list, from, to, of, depth) => {
     let a = from;
     for (const n of list) {
       const end = a + ((n.bytes || 0) / of) * (to - from);
-      if ((end - a) * edge[depth + 1] >= 4) {
+      if ((end - a) * edge[depth + 1] >= least) {
         Object.assign(n, { a0: a, a1: end, turn, depth, kids: n.inside });
-        if (n.inside?.length && depth + 1 < THICK.length) go(n.inside, a, end, n.bytes || 1, depth + 1);
+        if (n.inside?.length && depth + 1 < rings.length) go(n.inside, a, end, n.bytes || 1, depth + 1);
       }
       a = end;
     }

@@ -125,7 +125,8 @@ function drawNew() {
   const box = $('new');
   if (!data) return blank(box, 'Looking for what is new', 'This takes a moment.');
   const scanned = here();
-  if (!scanned.length) return blank(box, root ? `${root.slice(0, 2)} hasn't been scanned yet` : 'Nothing has been scanned yet', 'After a scan, files that appeared lately are listed here.', mine().some((d) => d.work === 'idle') ? rescan('Scan') : null);
+  if (!scanned.length && mine().some((d) => d.work !== 'idle')) return blank(box, 'Waiting for the scan', 'New files are listed here when it finishes.');
+  if (!scanned.length) return blank(box, root ? `${root.slice(0, 2)} has not been scanned yet` : 'Nothing has been scanned yet', 'After a scan, files that appeared lately are listed here.', rescan('Scan'));
   const dated = scanned.filter((d) => d.fresh.length);
   const undated = scanned.filter((d) => !d.fresh.length).map((d) => d.root.slice(0, 2));
   if (!dated.length) return blank(box, 'Rescan to see new files', 'The last scan is from before DiskLens Tool noted when files appeared.', rescan('Rescan'));

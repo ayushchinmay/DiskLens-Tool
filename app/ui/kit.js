@@ -22,6 +22,8 @@ export function icon(name) {
 }
 
 const count = new Intl.NumberFormat();
+// A point or a comma, whichever this PC uses.
+const tenths = new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 export const plural = (n, one) => `${count.format(n)} ${one}${n === 1 ? '' : 's'}`;
 // Same units as File Explorer: 1 GB = 1024 MB.
 export function size(b) {
@@ -29,7 +31,7 @@ export function size(b) {
   const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
   let i = 0;
   while (b >= 1000 && i < 4) { b /= 1024; i++; }
-  return `${i === 0 || b >= 100 ? Math.round(b) : b.toFixed(1)} ${units[i]}`;
+  return `${i === 0 || b >= 100 ? Math.round(b) : tenths.format(b)} ${units[i]}`;
 }
 export function ago(seconds) {
   const m = Math.round((Date.now() / 1000 - seconds) / 60);
@@ -76,6 +78,7 @@ export function placeOf(path) {
   const found = p.match(/\\users\\[^\\]+\\appdata\\(local|roaming|locallow)\\/);
   if (found) return { local: 'AppData, Local', roaming: 'AppData, Roaming', locallow: 'AppData, LocalLow' }[found[1]];
   if (p.includes('\\steamapps\\')) return `Steam library on ${drive}`;
+  if (/^.:\\program files( \(x86\))?\\common files\\/.test(p)) return 'Common Files';
   if (/^.:\\program files( \(x86\))?\\/.test(p)) return drive === 'C:' ? 'Program Files' : `Program Files on ${drive}`;
   if (/^.:\\programdata\\/.test(p)) return 'ProgramData';
   if (/\\my games\\/.test(p)) return 'Documents, My Games';
@@ -107,7 +110,7 @@ export function hideTip() { $('tip').hidden = true; }
 
 export const percent = (part, whole) => {
   const p = whole ? (part / whole) * 100 : 0;
-  return p > 0 && p < 0.1 ? '<0.1%' : `${p.toFixed(p < 10 ? 1 : 0)}%`;
+  return p > 0 && p < 0.1 ? `<${tenths.format(0.1)}%` : `${p < 10 ? tenths.format(p) : Math.round(p)}%`;
 };
 
 /// A bar split into parts: `{ k, name, bytes, go }`. Pointing at a part names it
@@ -136,15 +139,15 @@ export function split(parts, { whole, near, gone = '' } = {}) {
 /// A small menu at the mouse: `{ text, run }` each.
 export function menu(x, y, items) {
   const m = $('menu');
+  const back = document.activeElement;
   const close = () => { m.hidden = true; removeEventListener('pointerdown', outside, true); removeEventListener('blur', close); };
   const outside = (e) => { if (!m.contains(e.target)) close(); };
-  m.replaceChildren(...items.filter(Boolean).map((i) => el('button', { role: 'menuitem', onclick: () => { close(); i.run(); } }, i.text)));
+  m.replaceChildren(...items.filter(Boolean).map((i) => el('button', { role: 'menuitem', onclick: () => { close(); back?.focus?.({ preventScroll: true }); i.run(); } }, i.text)));
   m.hidden = false;
   const r = m.getBoundingClientRect();
   m.style.left = `${Math.min(x, innerWidth - r.width - 8)}px`;
   m.style.top = `${Math.min(y, innerHeight - r.height - 8)}px`;
   hideTip();
-  const back = document.activeElement;
   m.firstElementChild.focus();
   m.onkeydown = (e) => {
     const at = [...m.children].indexOf(document.activeElement);

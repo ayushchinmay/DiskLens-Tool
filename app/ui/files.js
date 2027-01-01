@@ -17,6 +17,7 @@ let text = '';
 let only = '';             // one type, or one ending such as .mp4
 let tab = 'big';           // or 'copies'
 let asked = 0;
+let waiting = false;       // for the answer to the last question
 const open = new Set();    // types showing their endings
 
 export function begin(given) {
@@ -28,7 +29,7 @@ export function show(where, now) {
   const moved = where !== root;
   root = where;
   drives = now;
-  if (moved || old) { if (moved) only = ''; load(); } else { draw(); if (tab === 'copies') copies.show(root, drives, text, only); }
+  if (moved || old) { if (moved) only = ''; load(moved); } else { draw(); if (tab === 'copies') copies.show(root, drives, text, only); }
 }
 export function look(want) {
   if (want.trim() === text) return;
@@ -36,13 +37,18 @@ export function look(want) {
   if (!$('files').hidden) load();
 }
 
-async function load() {
+async function load(moved) {
   const mine = ++asked;
   old = false;
-  draw();
+  if (!moved || !data) draw();
+  // Another drive's numbers may stay for a blink, which is calmer than an
+  // empty page, but no longer than that.
+  else setTimeout(() => { if (mine === asked && waiting) { data = null; draw(); } }, 200);
+  waiting = true;
   try {
     const got = await call('files', { root, text, only });
     if (mine !== asked) return;
+    waiting = false;
     data = got;
     draw(true);
     if (tab === 'copies') copies.show(root, drives, text, only);
@@ -74,12 +80,17 @@ function choose(what) {
 // What the user picked, in the middle of a sentence.
 const named = (what) => (what === '.' ? 'files without an ending' : what.startsWith('.') ? `${what} files` : what === 'Everything else' ? 'other files' : what.toLowerCase().replace(/^ai /, 'AI '));
 
+const here = () => drives.filter((d) => !root || d.root === root);
+const unscanned = () => here().every((d) => !d.scannedAt);
+
 // ---- types ----
 
 function drawTypes() {
   const box = $('types');
-  const mine = drives.filter((d) => !root || d.root === root);
-  if (mine.every((d) => !d.scannedAt)) return blank(box, root ? `${root.slice(0, 2)} has not been scanned yet` : 'Nothing has been scanned yet', 'Scan first, then the biggest files show up here.');
+  if (unscanned()) {
+    return here().some((d) => d.work !== 'idle') ? blank(box, 'Waiting for the scan', 'The biggest files show up here when it finishes.')
+      : blank(box, root ? `${root.slice(0, 2)} has not been scanned yet` : 'Nothing has been scanned yet', 'Scan first, then the biggest files show up here.');
+  }
   if (!data) return blank(box, 'Sorting files by type', 'This takes a moment.');
   const kinds = data.kinds.filter((k) => k.bytes > 0);
   const all = kinds.reduce((n, k) => n + k.bytes, 0);
@@ -119,7 +130,7 @@ function ending(k, [end, bytes, count], most) {
 
 function drawTop() {
   const box = $('top');
-  if (!data || drives.every((d) => !d.scannedAt)) return blank(box, '', '');
+  if (!data || unscanned()) return blank(box, '', '');
   const tabs = el('div', { className: 'kinds', role: 'group' }, ...[['big', 'Biggest files'], ['copies', 'Copies']].map(([id, name]) => {
     const b = key(el('button', { onclick: () => { if (tab === id) return; tab = id; draw(true); if (id === 'copies') copies.show(root, drives, text, only); } }, name), `tab ${id}`);
     b.setAttribute('aria-pressed', String(tab === id));
@@ -142,7 +153,7 @@ function drawTop() {
 function row(r, most) {
   return el('div', { className: `change k${colour(r.kind)}` },
     face(r.app || { name: leaf(r.path), icons: [] }),
-    key(el('button', { className: 'to', title: `${r.path}\nClick to show it on the map`, onclick: () => app.openInMap(upOf(r.path), r.path) },
+    key(el('button', { className: 'to', title: `${r.path}\nClick to see it on the map`, onclick: () => app.openInMap(upOf(r.path), r.path) },
       el('b', {}, leaf(r.path), r.app ? el('i', {}, r.app.name) : null), el('small', { className: 'where' }, upOf(r.path))), `file ${r.path}`),
     el('span', { className: 'size' }, size(r.bytes), r.modified > 0 ? el('small', { title: 'Last changed' }, day(r.modified)) : null),
     el('button', { className: 'icon reveal', title: 'Show in File Explorer', ariaLabel: `Show ${leaf(r.path)} in File Explorer`, onclick: () => app.reveal(r) }, icon('open')),
