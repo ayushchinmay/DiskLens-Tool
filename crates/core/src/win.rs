@@ -371,6 +371,28 @@ pub fn exact_size(path: &[u16]) -> Option<u64> {
     }
 }
 
+/// Whether Windows would let this file or folder go right now. Asks for the
+/// right to delete it and hands that back at once, so nothing changes.
+pub fn may_delete(path: &[u16]) -> Result<(), OpenError> {
+    let p = verbatim(path);
+    let h = unsafe {
+        CreateFileW(
+            p.as_ptr(),
+            DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+            null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return Err(OpenError::from_win32(unsafe { GetLastError() }));
+    }
+    drop(Handle(h));
+    Ok(())
+}
+
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }

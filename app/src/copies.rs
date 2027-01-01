@@ -394,6 +394,7 @@ fn clear_all(store: &Store, check: &Check, drives: &[Volume], jobs: Vec<Job>) {
                             title: title(&f.path),
                             path: f.path.clone(),
                             why,
+                            bytes: f.bytes,
                         })
                     });
                 }

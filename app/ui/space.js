@@ -42,7 +42,7 @@ const all = new Set();     // kinds listed to the end
 const total = (list) => list.reduce((n, i) => n + i.bytes, 0);
 const here = (path) => !root || rootOf(path) === root;
 const inside = (path, folder) => path === folder || path.startsWith(folder + '\\');
-const can = (o) => !o.open;
+const can = (o) => !o.open && !o.admin;
 const windows = (page) => call('open_windows', { page }).catch((e) => app.say(String(e)));
 
 export function begin(given) {
@@ -116,13 +116,15 @@ function safe(mine) {
   const free = list.filter(can);
   const on = free.filter((o) => picked.has(o.path));
   const shut = [...new Set(list.filter((o) => o.open).map((o) => o.close))];
+  const locked = list.filter((o) => o.admin);
   const notYet = mine.filter((d) => !d.scannedAt).map((d) => d.root.slice(0, 2));
   return el('section', { className: 'panel', ariaLabel: 'Safe to clear' },
     el('header', {},
-      el('strong', {}, free.length ? size(total(free)) : list.length ? size(total(list)) : 'All clear'),
-      el('span', {}, free.length ? 'is safe to clear' : list.length ? `can go once you close ${words(shut)}` : 'There are no leftovers worth clearing.'),
+      el('strong', {}, free.length ? size(total(free)) : shut.length ? size(total(list.filter((o) => o.open))) : 'All clear'),
+      el('span', {}, free.length ? 'is safe to clear' : shut.length ? `can go once you close ${words(shut)}` : 'There are no leftovers worth clearing.'),
       list.length ? el('p', {}, 'Your files, programs, games and sign-ins all stay. Everything goes to the Recycle Bin first, so you can put it back.') : null,
       shut.length && free.length ? el('p', { className: 'wait' }, icon('warn'), `${words(shut)} ${shut.length > 1 ? 'are' : 'is'} open. Close ${shut.length > 1 ? 'them' : 'it'} to clear another ${size(total(list.filter((o) => o.open)))}.`) : null,
+      locked.length ? el('p', { className: 'wait' }, icon('warn'), `Another ${size(total(locked))} of temporary files can only be removed by an administrator.`) : null,
       notYet.length ? el('p', {}, `${words(notYet)} ${notYet.length > 1 ? 'have' : 'has'} not been scanned, so ${notYet.length > 1 ? 'they are' : 'it is'} not in here.`) : null),
     list.length ? el('div', { className: 'rows' }, ...GROUPS.map((g) => group(g, list.filter((o) => o.group === g.key)))) : null,
     list.length ? action(on, el('button', { className: 'pill', disabled: !free.length || !!working, onclick: () => pick(free, on.length < free.length) }, on.length < free.length || !free.length ? 'Select all' : 'Select none')) : null);
@@ -138,11 +140,12 @@ function group(g, list) {
   const box = tick(free, on, `${g.name}, ${bytes}`, g.key);
   const shut = [...new Set(list.filter((o) => o.open).map((o) => o.close))];
   // One thing by itself needs no list.
-  const single = rows.length === 1 && g.key === 'temp';
+  const single = rows.length === 1 && g.key === 'temp' && !list[0].admin;
+  const wait = shut.length ? `Close ${words(shut)} to clear this.` : 'Only an administrator can remove these.';
   return el('div', { className: `group k${g.k}${free.length ? '' : ' shut'}` },
     el('div', { className: 'head' },
       el('label', {}, box, el('span', { className: 'chip' }, icon(g.pic)),
-        el('span', { className: 'label' }, el('b', {}, g.name), el('small', {}, free.length || !shut.length ? g.after : `Close ${words(shut)} to clear this.`))),
+        el('span', { className: 'label' }, el('b', {}, g.name), el('small', {}, free.length ? g.after : wait))),
       el('span', { className: 'size' }, bytes),
       single ? el('span', { className: 'arrow' }) : arrow(g.key, g.name)),
     open.has(g.key) && !single ? el('div', { className: 'inner' }, ...rows.map(offer)) : null);
@@ -170,7 +173,7 @@ function offer(row) {
   const free = row.filter(can);
   const box = tick(free, free.filter((r) => picked.has(r.path)).length, o.title, o.path);
   const idle = o.idleDays == null ? '' : o.idleDays < 1 ? ' You worked on it today.' : ` Not changed for ${span(o.idleDays)}.`;
-  return el('div', { className: `item${o.open ? ' wait' : ''}`, title: row.map((r) => r.path).join('\n') },
+  return el('div', { className: `item${can(o) ? '' : ' wait'}${o.admin ? ' locked' : ''}`, title: row.map((r) => r.path).join('\n') },
     el('label', {}, box, el('span', { className: 'label' }, el('b', {}, o.title),
       el('small', {}, o.open ? `${o.close} is open. Close it to clear this.` : o.why + idle))),
     key(el('button', { className: 'icon reveal', title: 'Show in File Explorer', ariaLabel: `Show ${o.title} in File Explorer`, onclick: () => app.reveal(o) }, icon('open')), `reveal ${o.path}`),
@@ -290,8 +293,8 @@ function outcome() {
         : ['Nothing was moved', ''];
   return el('section', { className: 'outcome', role: 'status' },
     el('b', {}, title), text ? el('p', {}, text) : null,
-    r.left?.length ? el('details', {}, el('summary', {}, `${plural(r.left.length, 'thing')} stayed where ${r.left.length > 1 ? 'they were' : 'it was'}`),
-      ...r.left.slice(0, 30).map((l) => el('p', { title: l.path }, el('b', {}, l.title), ` ${l.why}`))) : null,
+    r.left?.length ? el('details', { open: r.left.length < 4 }, el('summary', {}, `${plural(r.left.length, 'thing')} stayed where ${r.left.length > 1 ? 'they were' : 'it was'}`),
+      ...r.left.slice(0, 30).map((l) => el('p', { title: l.path }, el('b', {}, l.title), `${l.bytes ? `, ${size(l.bytes)}.` : ''} ${l.why}`))) : null,
     r.count && undo().length ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', onclick: putBack }, 'Put it all back'), 'back')) : null,
     key(el('button', { className: 'icon', title: 'Dismiss', ariaLabel: 'Dismiss', onclick: () => { result = null; draw(); } }, '×'), 'dismiss'));
 }

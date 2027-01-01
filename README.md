@@ -147,8 +147,8 @@ That question shaped the whole app.
 - **Safe to clear means just that:** only copies that an app makes again by itself. Your files, programs, games, settings and installed packages are never in there.
 - **You stay signed in.** A cache that also holds sign-ins is left alone.
 - **Open apps are left alone** until you close them.
-- **Everything goes to the Recycle Bin first,** whole or not at all. **Put back** returns it to where it was, also days later, until the bin is emptied.
-- **Each item is checked again** just before it moves. If it changed or is in use, it stays, and the app says why.
+- **Everything goes to the Recycle Bin first.** **Put back** returns it to where it was, also days later, until the bin is emptied.
+- **Each item is checked again** just before it moves. If it changed or is in use, it stays, and the app says why. Of a graphics cache, only the files a game or the driver has open stay.
 - **Copies are told by what is in them,** not by name. One of each always stays, and both are checked again just before the other one moves. Files that are only online are never downloaded.
 - **Code projects are kept apart,** under *For developers*. Clearing those means a new install or build, so they are never called safe.
 
@@ -181,7 +181,7 @@ Open **Free up space** and press **Put back**, next to the Recycle Bin. This wor
 <details>
 <summary><b>Something is greyed out, or "stayed where it was"</b></summary>
 
-The app that owns it is open. Close it, also from the icons next to the clock, and try again. Some things only an administrator may remove. The app leaves those alone.
+The app that owns it is open. Close it, also from the icons next to the clock, and try again. Some leftovers, often from updates, can only be removed by an administrator. The app shows them but never moves them. To remove one, press the folder button beside it, then delete it in File Explorer, which asks for permission.
 </details>
 
 <details>

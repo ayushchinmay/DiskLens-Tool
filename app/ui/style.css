@@ -292,7 +292,7 @@ footer span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; 
 #space .item.wait { display: flex; gap: 12px; color: inherit; }
 .item.wait b, .item.wait .size, .group.shut .head .size { color: var(--ink-2); }
 .item .reveal { width: 28px; height: 28px; opacity: 0; }
-.item:hover .reveal, .item:focus-within .reveal { opacity: 1; }
+.item:hover .reveal, .item:focus-within .reveal, .item.locked .reveal { opacity: 1; }
 .item > svg { color: var(--ink-2); }
 .item .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inner .first { margin: 2px 0 6px 10px; }

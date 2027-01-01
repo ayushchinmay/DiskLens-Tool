@@ -68,6 +68,8 @@ Rules for what is offered:
 - **Nothing installed.** Packages that pip or npm installed are never offered, only the downloads they kept.
 - **Not if the maker says no.** uv asks people not to delete its cache by hand. Playwright's folders and the Hugging Face cache hold things in use. None of them are offered.
 - **Not while the app is open.**
+- **Graphics caches go file by file.** The driver always has a few of these files open, so moving the whole folder never works. Files of the same name that belong together stay or go together. Measured on one PC: 14 tiny files of 824 kept back 5.3 GB.
+- **Nothing is promised that Windows would refuse.** Before a temporary item is offered, the app asks Windows whether this user may delete what is inside. If not, it is listed with its size as something for an administrator, and can't be ticked. Update leftovers of 3.9 GB were counted as safe before this.
 
 ## Removing things
 

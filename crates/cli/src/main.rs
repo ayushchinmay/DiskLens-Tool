@@ -177,7 +177,9 @@ fn advise(root: &str) {
         println!(
             "{:8.2} GB  [{}] {:?} {}{}  {}",
             gb(c.bytes),
-            if c.safety == clean::Safety::Safe {
+            if c.admin {
+                "admin"
+            } else if c.safety == clean::Safety::Safe {
                 "x"
             } else {
                 " "
@@ -192,7 +194,7 @@ fn advise(root: &str) {
     let sum = |on: bool| {
         gb(found
             .iter()
-            .filter(|c| c.safety == clean::Safety::Safe || !on)
+            .filter(|c| !c.admin && (c.safety == clean::Safety::Safe || !on))
             .map(|c| c.bytes)
             .sum())
     };

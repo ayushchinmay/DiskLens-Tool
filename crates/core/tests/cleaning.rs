@@ -270,6 +270,93 @@ fn temporary_files_must_be_old_all_the_way_down() {
     );
 }
 
+/// Opens a file the way an app does that lets nobody else touch it.
+fn hold(path: &Path) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut how = fs::OpenOptions::new();
+    how.read(true).share_mode(0).open(path).unwrap()
+}
+
+fn names(paths: &[String]) -> Vec<&str> {
+    let mut n: Vec<_> = paths
+        .iter()
+        .map(|p| p.rsplit('\\').next().unwrap())
+        .collect();
+    n.sort();
+    n
+}
+
+#[test]
+fn one_file_in_use_does_not_keep_a_whole_graphics_cache() {
+    let w = World::new("graphics");
+    let at = "home\\AppData\\Local\\NVIDIA\\DXCache";
+    let f = |name: &str, mb: usize| w.file(&format!("{at}\\{name}"), mb * MB);
+    f("free.nvph", 10);
+    f("game\\a.val", 3);
+    let busy = [f("busy.nvph", 20), f("pair.bin", 6), f("open\\b.val", 7)];
+    f("pair.toc", 1);
+    let held = busy.each_ref().map(|p| hold(p));
+
+    // Only what can go is promised, and only that goes.
+    let c = w.offer(at).unwrap();
+    assert_eq!((c.bytes, c.files), (13 * MB as u64, 2));
+    let go = targets(&c, &w.places, true).unwrap();
+    assert_eq!(names(&go), ["free.nvph", "game"]);
+
+    // Everything that could go is gone, so there is nothing left to offer.
+    let bin = Recycler::new().unwrap();
+    let moved: Vec<_> = go.iter().map(|p| bin.recycle(p).unwrap()).collect();
+    assert_eq!(w.offer(at).map(|c| c.bytes), None);
+    assert!(targets(&c, &w.places, true)
+        .unwrap_err()
+        .contains("is using it"));
+    assert!(busy.iter().all(|p| p.exists()));
+
+    // And back again, next to what the app went on using.
+    for (from, to) in moved.iter().zip(&go) {
+        put_back(from, to).unwrap();
+    }
+    drop(held);
+    let c = w.offer(at).unwrap();
+    assert_eq!((c.bytes, c.files), (47 * MB as u64, 6));
+    assert_eq!(targets(&c, &w.places, true).unwrap().len(), 6);
+}
+
+#[test]
+fn what_needs_an_administrator_is_shown_but_never_promised() {
+    let w = World::new("locked");
+    let t = "home\\AppData\\Local\\Temp";
+    age(&w.file(&format!("{t}\\old.tmp"), 6 * MB), 20);
+    let held = w.file(&format!("{t}\\held.tmp"), 6 * MB);
+    age(&held, 20);
+    age(&w.file(&format!("{t}\\update\\part\\x"), 8 * MB), 20);
+    let dir = w.dir.join(t).join("update");
+    let rights = |args: &[&str]| {
+        let out = Command::new("icacls").arg(&dir).args(args).output();
+        assert!(out.unwrap().status.success());
+    };
+    // Everyone may look and set dates, and nobody may delete.
+    rights(&["/inheritance:r", "/grant:r", "*S-1-1-0:(OI)(CI)(RX,WA)"]);
+    for d in ["update\\part\\x", "update\\part", "update"] {
+        age(&w.dir.join(t).join(d), 20);
+    }
+    let held = hold(&held);
+    let offers = w.offers();
+    let plain: Vec<_> = offers.iter().filter(|o| !o.1.admin).collect();
+    let locked: Vec<_> = offers.iter().filter(|o| o.1.admin).collect();
+    let go = targets(&plain[0].1, &w.places, true);
+    let refused = locked.first().map(|l| targets(&l.1, &w.places, true));
+    drop(held);
+    rights(&["/reset", "/T", "/Q"]);
+
+    assert_eq!((plain.len(), plain[0].1.bytes), (1, 6 * MB as u64));
+    assert_eq!(names(&go.unwrap()), ["old.tmp"]);
+    assert_eq!(locked.len(), 1);
+    assert_eq!(locked[0].1.title, "update");
+    assert_eq!(locked[0].1.bytes, 8 * MB as u64);
+    assert!(refused.unwrap().is_err());
+}
+
 #[test]
 fn finds_known_caches_wherever_settings_put_them() {
     let mut w = World::new("known");

@@ -63,6 +63,8 @@ pub struct Candidate {
     pub close: &'static str,
     pub bytes: u64,
     pub files: u64,
+    /// Only an administrator can remove it, so it is shown but never moved.
+    pub admin: bool,
     /// Days since the project around it last changed.
     pub idle_days: Option<i64>,
     pub file_id: u64,
@@ -89,6 +91,9 @@ pub struct Known {
     safety: Safety,
     why: &'static str,
     close: &'static str,
+    /// Its files do not need each other, so what is free can go while an app
+    /// holds on to the rest.
+    loose: bool,
 }
 
 /// Settings looked up for [`Known::moved`].
@@ -121,7 +126,12 @@ const fn known(
         safety,
         why,
         close: "",
+        loose: false,
     }
+}
+const fn loose(mut k: Known) -> Known {
+    k.loose = true;
+    k
 }
 const fn moved(mut k: Known, setting: &'static str, rel: &'static str) -> Known {
     k.moved = Some((setting, rel));
@@ -263,38 +273,38 @@ pub const KNOWN: &[Known] = &[
         "TORCH_HOME",
         "hub",
     ),
-    known(
+    loose(known(
         Local,
         "NVIDIA\\DXCache",
         "NVIDIA shader cache",
         Games,
         Safe,
         SHADERS,
-    ),
-    known(
+    )),
+    loose(known(
         Local,
         "NVIDIA\\GLCache",
         "NVIDIA OpenGL cache",
         Games,
         Safe,
         SHADERS,
-    ),
-    known(
+    )),
+    loose(known(
         Local,
         "AMD\\DxCache",
         "AMD shader cache",
         Games,
         Safe,
         SHADERS,
-    ),
-    known(
+    )),
+    loose(known(
         Local,
         "D3DSCache",
         "DirectX shader cache",
         Games,
         Safe,
         SHADERS,
-    ),
+    )),
     known(
         ProgramData,
         "NVIDIA Corporation\\Downloader",
@@ -626,10 +636,30 @@ pub fn find(tree: &Tree, root: &str, places: &Places) -> Vec<Candidate> {
     let look = |path: &str| lookup(tree, root, path);
 
     if let Some(id) = look(&places.temp) {
-        let (bytes, files) = old_temp(&places.temp)
+        let old = old_temp(&places.temp);
+        let (bytes, files) = old
+            .free
             .iter()
             .map(|t| size_of(tree, id, t))
             .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        for path in old.locked {
+            let (bytes, files) = size_of(tree, id, &path);
+            out.push(Candidate {
+                title: split(&path).map_or("", |p| p.1).into(),
+                path,
+                group: Group::Temp,
+                safety: Safe,
+                why: "Only an administrator can remove this. File Explorer can ask for permission."
+                    .into(),
+                close: "",
+                bytes,
+                files,
+                admin: true,
+                idle_days: None,
+                file_id: 0,
+                rule: Rule::Temp,
+            });
+        }
         out.push(Candidate {
             path: places.temp.clone(),
             title: "Temporary files".into(),
@@ -641,6 +671,7 @@ pub fn find(tree: &Tree, root: &str, places: &Places) -> Vec<Candidate> {
             close: "",
             bytes,
             files,
+            admin: false,
             idle_days: None,
             file_id: tree.dirs[id as usize].file_id,
             rule: Rule::Temp,
@@ -650,14 +681,23 @@ pub fn find(tree: &Tree, root: &str, places: &Places) -> Vec<Candidate> {
     for (n, k) in KNOWN.iter().enumerate() {
         let Some(path) = k.path(places) else { continue };
         if let Some(id) = look(&path).filter(|&id| !remembers(tree, id)) {
-            out.push(Candidate {
+            let mut c = Candidate {
                 title: k.title.into(),
                 group: k.group,
                 safety: k.safety,
                 why: k.why.into(),
                 close: k.close,
                 ..base(tree, id, path, Rule::Known(n))
-            });
+            };
+            if k.loose {
+                // Never promise what an app holds on to.
+                for held in loose_items(&c.path).1 {
+                    let (bytes, files) = size_of(tree, id, &held);
+                    c.bytes = c.bytes.saturating_sub(bytes);
+                    c.files = c.files.saturating_sub(files);
+                }
+            }
+            out.push(c);
         }
     }
     for (path, browser) in browser_caches(tree, root, places) {
@@ -746,6 +786,7 @@ fn base(tree: &Tree, id: DirId, path: String, rule: Rule) -> Candidate {
         close: "",
         bytes: d.total_bytes,
         files: d.total_files,
+        admin: false,
         idle_days: None,
         file_id: d.file_id,
         rule,
@@ -860,6 +901,9 @@ fn browser_caches(tree: &Tree, root: &str, p: &Places) -> Vec<(String, &'static 
 /// to move. Any doubt is an error, and nothing is moved.
 pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<String>, String> {
     let gone = || "It is already gone.".to_string();
+    if c.admin {
+        return Err("Only an administrator can remove it.".into());
+    }
     let (parent, name) = split(&c.path).ok_or("That is a whole drive.")?;
     straight(&c.path)?;
     let entry = list(parent)
@@ -876,7 +920,7 @@ pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<S
     let proven = match &c.rule {
         Rule::Temp => {
             return if same(Some(places.temp.clone())) {
-                Ok(old_temp(&places.temp))
+                Ok(old_temp(&places.temp).free)
             } else {
                 Err("It is no longer the temporary folder.".into())
             };
@@ -895,7 +939,62 @@ pub fn targets(c: &Candidate, places: &Places, stable_ids: bool) -> Result<Vec<S
     if !proven || (cache && remembers_now(&c.path, 2)) {
         return Err("It no longer looks safe to remove, so it was left alone.".into());
     }
+    if matches!(c.rule, Rule::Known(n) if KNOWN[n].loose) {
+        let (free, held) = loose_items(&c.path);
+        return if free.is_empty() && !held.is_empty() {
+            Err("Something is using it. Close your games and try again.".into())
+        } else {
+            Ok(free)
+        };
+    }
     Ok(vec![c.path.clone()])
+}
+
+/// What can leave a cache whose files do not need each other, and what has to
+/// stay because something holds on to it. Files that share a name, such as
+/// `x.bin` and `x.toc`, stay or go together.
+fn loose_items(path: &str) -> (Vec<String>, Vec<String>) {
+    let set = |name: &str| name.split('.').next().unwrap_or(name).to_lowercase();
+    let all: Vec<_> = list(path)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|e| {
+            let at = join(path, &e.name);
+            let stays = e.is_link || held(&win::wide(&at), e.is_dir).is_some();
+            (set(&e.name), at, stays)
+        })
+        .collect();
+    let busy: std::collections::HashSet<&str> = all
+        .iter()
+        .filter(|(_, _, stays)| *stays)
+        .map(|(set, ..)| set.as_str())
+        .collect();
+    let (stay, go): (Vec<_>, Vec<_>) = all
+        .iter()
+        .partition(|(set, ..)| busy.contains(set.as_str()));
+    let paths = |list: Vec<&(String, String, bool)>| list.iter().map(|i| i.1.clone()).collect();
+    (paths(go), paths(stay))
+}
+
+/// What keeps this, or anything inside it, from being moved.
+fn held(path: &[u16], folder: bool) -> Option<win::OpenError> {
+    let mut stack = vec![(path.to_vec(), folder)];
+    let mut buf = win::ListBuffer::default();
+    while let Some((at, folder)) = stack.pop() {
+        let free = win::may_delete(&at).and_then(|()| {
+            if !folder {
+                return Ok(());
+            }
+            win::list(&win::open_dir(&at)?, &mut buf, |e| {
+                stack.push((win::join(&at, e.name), e.is_dir() && !e.is_link()));
+            })
+        });
+        match free {
+            Ok(()) | Err(win::OpenError::Gone) => {}
+            Err(e) => return Some(e),
+        }
+    }
+    None
 }
 
 /// Makes sure there is no link anywhere on the way, which would mean that we
@@ -917,19 +1016,32 @@ pub(crate) fn straight(path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Items in the temporary folder that nothing has touched for a while. Looks
-/// at created, written and changed times of everything inside each one.
-fn old_temp(temp: &str) -> Vec<String> {
+/// Items in the temporary folder that nothing has touched for a while.
+#[derive(Default)]
+struct OldTemp {
+    free: Vec<String>,
+    /// Windows lets only an administrator remove these.
+    locked: Vec<String>,
+}
+
+/// Looks at created, written and changed times of everything inside each item.
+/// Whatever an app holds on to is left out.
+fn old_temp(temp: &str) -> OldTemp {
     let limit = win::now() - TEMP_DAYS * DAY;
+    let mut out = OldTemp::default();
     let Ok(dir) = win::open_dir(&win::wide(temp)) else {
-        return Vec::new();
+        return out;
     };
-    let mut out = Vec::new();
     let _ = win::list(&dir, &mut win::ListBuffer::default(), |e| {
         if e.touched < limit && !e.is_link() {
             let path = join(temp, &String::from_utf16_lossy(e.name));
-            if !e.is_dir() || quiet_since(&win::wide(&path), limit) {
-                out.push(path);
+            let at = win::wide(&path);
+            if !e.is_dir() || quiet_since(&at, limit) {
+                match held(&at, e.is_dir()) {
+                    None => out.free.push(path),
+                    Some(win::OpenError::Denied) => out.locked.push(path),
+                    Some(_) => {}
+                }
             }
         }
     });

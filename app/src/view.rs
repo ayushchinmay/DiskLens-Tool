@@ -584,6 +584,8 @@ pub struct OfferView {
     close: &'static str,
     bytes: u64,
     idle_days: Option<i64>,
+    /// Only an administrator can remove it, so it can't be picked.
+    admin: bool,
     /// The app in `close` is running, so this has to wait.
     open: bool,
 }
@@ -634,6 +636,7 @@ pub fn space(store: &Store) -> SpaceView {
             close: c.close,
             bytes: c.bytes,
             idle_days: c.idle_days,
+            admin: c.admin,
             open: *running
                 .entry(c.close)
                 .or_insert_with(|| clean::is_open(c.close)),

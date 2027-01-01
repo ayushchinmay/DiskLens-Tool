@@ -99,6 +99,7 @@ pub struct Left {
     pub title: String,
     pub path: String,
     pub why: String,
+    pub bytes: u64,
 }
 
 impl Drive {
@@ -631,6 +632,7 @@ impl Store {
                         path: String::new(),
                         why: "An unexpected error. Anything already moved is in the Recycle Bin."
                             .into(),
+                        bytes: 0,
                     })
                 });
             }
@@ -665,13 +667,20 @@ impl Store {
                 break;
             }
             self.report(|p| p.now = c.title.clone());
-            let keep = |why: String| {
+            let keep = |why: String, bytes: u64| {
                 let (title, path) = (c.title.clone(), c.path.clone());
-                self.report(|p| p.left.push(Left { title, path, why }));
+                self.report(|p| {
+                    p.left.push(Left {
+                        title,
+                        path,
+                        why,
+                        bytes,
+                    })
+                });
             };
             match (&bin, clean::targets(&c, &places, v.file_system == "NTFS")) {
-                (Err(e), _) => keep(e.to_string()),
-                (_, Err(why)) => keep(why),
+                (Err(e), _) => keep(e.to_string(), c.bytes),
+                (_, Err(why)) => keep(why, c.bytes),
                 (Ok(bin), Ok(targets)) => {
                     let (gone, stuck) = self.move_all(bin, &v, &c, &targets);
                     if !gone.is_empty() {
@@ -679,11 +688,12 @@ impl Store {
                         touched.insert(v.id.clone());
                         self.report(|p| p.count += 1);
                     }
-                    for (why, n) in stuck {
-                        keep(match targets.len() {
+                    for (why, (n, bytes)) in stuck {
+                        let why = match targets.len() {
                             1 => why,
                             all => format!("{n} of {all} items stayed. {why}"),
-                        });
+                        };
+                        keep(why, bytes);
                     }
                 }
             }
@@ -702,7 +712,8 @@ impl Store {
         self.save_trails();
     }
 
-    /// Returns what was moved, with sizes, and how many items stayed for each reason.
+    /// Returns what was moved, with sizes, and how many items and bytes stayed
+    /// for each reason.
     #[allow(clippy::type_complexity)]
     fn move_all(
         &self,
@@ -710,12 +721,15 @@ impl Store {
         v: &Volume,
         c: &Candidate,
         targets: &[String],
-    ) -> (Vec<(String, u64)>, BTreeMap<String, usize>) {
+    ) -> (Vec<(String, u64)>, BTreeMap<String, (usize, u64)>) {
         let scanned = self.drive(&v.id).scanned;
         let whole = scanned
             .as_ref()
             .and_then(|s| clean::lookup(&s.tree, &v.root, &c.path).map(|id| (s, id)));
-        let (mut gone, mut stuck) = (Vec::new(), BTreeMap::new());
+        let (mut gone, mut stuck) = (Vec::new(), BTreeMap::<_, (usize, u64)>::new());
+        // A cache can be hundreds of files. Saving the list after each one
+        // would take longer than moving them.
+        let mut saved = Instant::now();
         for (n, path) in targets.iter().enumerate() {
             if self.progress().stop {
                 break;
@@ -731,21 +745,30 @@ impl Store {
             };
             match bin.recycle(path) {
                 Ok(in_bin) => {
-                    self.keep_moved(|all| {
-                        all.push(Moved {
-                            drive: v.root.clone(),
-                            title: c.title.clone(),
-                            place: path.clone(),
-                            in_bin,
-                            copy: false,
-                        })
-                    });
+                    let moved = Moved {
+                        drive: v.root.clone(),
+                        title: c.title.clone(),
+                        place: path.clone(),
+                        in_bin,
+                        copy: false,
+                    };
+                    let save = saved.elapsed().as_millis() > 300;
+                    self.change_moved(save, |all| all.push(moved));
+                    if save {
+                        saved = Instant::now();
+                    }
                     self.report(|p| p.moved += bytes);
                     gone.push((path.clone(), bytes));
                 }
                 Err(recycle::Kept::Gone) => {}
-                Err(e) => *stuck.entry(e.to_string()).or_default() += 1,
+                Err(e) => {
+                    let (n, left) = stuck.entry(e.to_string()).or_default();
+                    (*n, *left) = (*n + 1, *left + bytes);
+                }
             }
+        }
+        if !gone.is_empty() {
+            self.keep_moved(|_| {});
         }
         (gone, stuck)
     }
@@ -779,20 +802,27 @@ impl Store {
     }
 
     pub fn keep_moved(&self, f: impl FnOnce(&mut Vec<Moved>)) {
+        self.change_moved(true, f);
+    }
+
+    fn change_moved(&self, save: bool, f: impl FnOnce(&mut Vec<Moved>)) {
         let mut all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
         f(&mut all);
-        // Without this file the Recycle Bin itself can still put things back.
-        let _ = save_json(&self.data, MOVED, &*all);
+        if save {
+            // Without this file the Recycle Bin itself can still put things back.
+            let _ = save_json(&self.data, MOVED, &*all);
+        }
     }
 
     /// How many things cleared here are still in the Recycle Bin of this drive,
     /// or only the copies among them.
     pub fn undoable(&self, root: &str, copies: bool) -> usize {
         let all = self.moved.lock().unwrap_or_else(|e| e.into_inner());
-        all.iter()
-            .filter(|m| m.drive == root && (m.copy || !copies))
-            .filter(|m| std::path::Path::new(&m.in_bin).exists())
-            .count()
+        things(
+            all.iter()
+                .filter(|m| m.drive == root && (m.copy || !copies))
+                .filter(|m| std::path::Path::new(&m.in_bin).exists()),
+        )
     }
 
     /// Puts everything that was cleared on these drives back where it was, or
@@ -806,7 +836,7 @@ impl Store {
         if self.progress().running {
             return Err("Wait for the clean-up to finish first.".into());
         }
-        let (mut back, mut left) = (0, Vec::new());
+        let (mut back, mut left) = (Vec::new(), BTreeMap::<_, (usize, Left)>::new());
         let mut mine = Vec::new();
         self.keep_moved(|all| {
             let (take, keep) = std::mem::take(all)
@@ -815,27 +845,54 @@ impl Store {
             (mine, *all) = (take, keep);
         });
         let mut touched: Vec<String> = Vec::new();
+        let mut again = Vec::new();
         for m in mine {
             if !touched.contains(&m.drive) {
                 touched.push(m.drive.clone());
             }
             match recycle::put_back(&m.in_bin, &m.place) {
-                Ok(()) => back += 1,
+                Ok(()) => back.push(m),
                 Err(why) => {
-                    left.push(Left {
-                        title: m.title.clone(),
-                        path: m.place.clone(),
-                        why,
-                    });
+                    // One line for a cache, however many files it is.
+                    let own = if m.copy {
+                        m.place.clone()
+                    } else {
+                        String::new()
+                    };
+                    let (n, _) = left
+                        .entry((m.title.clone(), why.clone(), own))
+                        .or_insert_with(|| {
+                            let (title, path) = (m.title.clone(), m.place.clone());
+                            (
+                                0,
+                                Left {
+                                    title,
+                                    path,
+                                    why,
+                                    bytes: 0,
+                                },
+                            )
+                        });
+                    *n += 1;
                     // Still in the bin, so it can be tried again.
                     if std::path::Path::new(&m.in_bin).exists() {
-                        self.keep_moved(|all| all.push(m));
+                        again.push(m);
                     }
                 }
             }
         }
+        if !again.is_empty() {
+            self.keep_moved(|all| all.extend(again));
+        }
         self.scan(&touched, How::QuickOnly);
-        Ok((back, left))
+        let left = left.into_values().map(|(n, l)| match n {
+            1 => l,
+            n => Left {
+                why: format!("{n} items did not go back. {}", l.why),
+                ..l
+            },
+        });
+        Ok((things(back.iter()), left.collect()))
     }
 
     pub fn stop_cleaning(&self) {
@@ -914,6 +971,20 @@ pub fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// How many things these are to the user: each copy, and each cache or group
+/// as a whole, however many files it was.
+fn things<'a>(moved: impl Iterator<Item = &'a Moved>) -> usize {
+    let (mut copies, mut groups) = (0, std::collections::BTreeSet::new());
+    for m in moved {
+        if m.copy {
+            copies += 1;
+        } else {
+            groups.insert((&m.drive, &m.title));
+        }
+    }
+    copies + groups.len()
+}
+
 fn bin_folder(root: &str) -> String {
     format!("{root}$Recycle.Bin")
 }
@@ -979,6 +1050,35 @@ mod tests {
             );
         }
         assert!(there.exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_cache_of_many_files_is_one_thing() {
+        let data = std::env::temp_dir().join(format!("disklens-many-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let there = data.join("$Rthere");
+        std::fs::write(&there, "x").unwrap();
+        let item = |title: &str, n: u32, copy: bool| serde_json::json!({ "drive": "one", "title": title, "place": format!("{n}"), "in_bin": there, "copy": copy });
+        let mut all: Vec<_> = (0..40).map(|n| item("shader cache", n, false)).collect();
+        all.extend([
+            item("npm", 50, false),
+            item("a.jpg", 60, true),
+            item("a.jpg", 61, true),
+        ]);
+        save_json(&data, MOVED, &all).unwrap();
+        let store = Arc::new(Store::new(data.clone()));
+        assert_eq!(
+            (store.undoable("one", false), store.undoable("one", true)),
+            (4, 2)
+        );
+        // Refused, because this is no Recycle Bin: one line for the cache.
+        let (back, left) = store.put_back(&["one".into()], false).unwrap();
+        assert_eq!((back, left.len()), (0, 4));
+        assert!(left
+            .iter()
+            .any(|l| l.why.starts_with("40 items did not go back.")));
+        assert_eq!(store.undoable("one", false), 4);
         std::fs::remove_dir_all(data).unwrap();
     }
 }

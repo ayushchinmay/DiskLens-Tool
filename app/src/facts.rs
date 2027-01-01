@@ -58,7 +58,7 @@ pub fn facts(store: &Store) -> Arc<Facts> {
             .into_iter()
             .flat_map(|l| l.join().unwrap_or_default())
             // The rest takes work to get back, so it is no free space.
-            .filter(|c| c.safety == Safety::Safe);
+            .filter(|c| c.safety == Safety::Safe && !c.admin);
         (list, found.collect::<Vec<_>>())
     });
     let trees: Vec<(&str, &Tree)> = scans.iter().map(|(r, s)| (r.as_str(), &s.tree)).collect();
