@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "disklens"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "disklens-core",
  "rusqlite",
@@ -658,14 +658,14 @@ dependencies = [
 
 [[package]]
 name = "disklens-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "disklens-core",
 ]
 
 [[package]]
 name = "disklens-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "rusqlite",
