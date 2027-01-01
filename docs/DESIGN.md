@@ -88,7 +88,11 @@ A check goes from cheap to thorough, and each step only looks at what the last o
 2. **The first and last 64 KB.** This drops nearly everything that only happens to be as long.
 3. **All of it**, as a SHA-256. The files worth most go first, so stopping early still leaves the best ones.
 
-With a type picked on the left, or one ending such as `.mp4`, only those files are compared, so it takes less time. Each type keeps its own result until the app closes, and a check of everything also answers for every type without reading again. One check runs at a time: starting another stops it. A copy that was given the ending of another type is only found by a check of everything.
+With a type picked on the left, or one ending such as `.mp4`, only those files are compared, so it takes less time. A copy that was given the ending of another type is only found by a check of everything.
+
+With a drive picked at the top, a file is only read if it is on that drive, or could be a copy of one that is. So copies on the other drives are still found, but not files that are twice on another drive only.
+
+Each drive and type keeps its own result until the app closes, and a wider check also answers for the narrower ones without reading again. One check runs at a time: starting another stops it.
 
 It starts only when asked. It reads at Windows' background priority, one file at a time per disk.
 

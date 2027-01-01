@@ -123,10 +123,10 @@ fn files(store: Shared, root: &str, text: &str, only: &str) -> files::FilesView 
 }
 
 /// Starts comparing files, which takes a while. [`copies`] says how it goes.
-/// `only` is as in [`files`].
+/// `root` and `only` are as in [`files`].
 #[tauri::command(async)]
-fn find_copies(store: Shared, only: &str) -> Result<(), String> {
-    copies::find(store.inner(), only)
+fn find_copies(store: Shared, root: &str, only: &str) -> Result<(), String> {
+    copies::find(store.inner(), copies::Scope::new(root, only))
 }
 
 #[tauri::command]

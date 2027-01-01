@@ -54,7 +54,7 @@ impl World {
             })
             .collect();
         let check = Check::default();
-        find(&all, 1, &check);
+        find(&all, 1, "", &check);
         check
     }
     fn found(&self, rel: &[&str]) -> Vec<Twins> {
@@ -476,7 +476,7 @@ fn what_an_app_or_project_may_need_is_marked() {
         ..Default::default()
     };
     let check = Check::default();
-    find(&folders(&tree, &root, 0, &places, &[]), 1, &check);
+    find(&folders(&tree, &root, 0, &places, &[]), 1, "", &check);
     let found = check.found.into_inner().unwrap();
     let files = || found.iter().flat_map(|t| &t.files);
     assert_eq!(files().count(), 8);
@@ -492,6 +492,48 @@ fn what_an_app_or_project_may_need_is_marked() {
 }
 
 #[test]
+fn a_check_near_one_place_reads_nothing_it_does_not_need() {
+    let w = World::new("near");
+    let long = |seed| noise(seed, LONG);
+    let longer = |seed| noise(seed, LONG + 10);
+    // A copy elsewhere of something here, and twice here.
+    for f in ["here\\a", "there\\a2", "here\\b", "here\\b2"] {
+        w.write(f, &long(if f.contains('a') { 1 } else { 2 }));
+    }
+    // As long as those, but no copy of anything here.
+    w.write("there\\c", &long(3));
+    w.write("there\\c2", &long(3));
+    // No file here is this long.
+    w.write("there\\d", &longer(4));
+    w.write("there\\d2", &longer(4));
+    let folder = |name: &str| Folder {
+        path: w.at(name),
+        disk: 0,
+        names: fs::read_dir(w.0.join(name))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect(),
+        project: false,
+    };
+    let all = [folder("here"), folder("there")];
+    let look = |near: &str| {
+        let check = Check::default();
+        find(&all, 1, near, &check);
+        let read = check.total.load(Relaxed);
+        let found = check.found.into_inner().unwrap();
+        let mut names: Vec<_> = found.iter().map(|t| w.names(t)).collect();
+        names.sort();
+        (read, names)
+    };
+    let (long, longer) = (LONG as u64, LONG as u64 + 10);
+    let (read, names) = look(&w.at("here"));
+    assert_eq!(read, 4 * long);
+    assert_eq!(names, [["here\\a", "there\\a2"], ["here\\b", "here\\b2"]]);
+    let (read, names) = look("");
+    assert_eq!((read, names.len()), (6 * long + 2 * longer, 4));
+}
+
+#[test]
 fn a_stopped_check_finds_nothing_more() {
     let w = World::new("stop");
     w.write("x\\a", &noise(1, LONG));
@@ -504,7 +546,7 @@ fn a_stopped_check_finds_nothing_more() {
         names: vec!["a".into(), "b".into()],
         project: false,
     };
-    find(&[x], 1, &check);
+    find(&[x], 1, "", &check);
     assert!(check.found.into_inner().unwrap().is_empty());
     // And a clean-up that is stopped moves nothing more.
     let mut found = w.found(&["x"]).remove(0);

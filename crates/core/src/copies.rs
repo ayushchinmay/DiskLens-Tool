@@ -11,7 +11,7 @@
 
 use crate::clean::{join, lookup, path_now, straight};
 use crate::kinds::{ending, kind, MODELS};
-use crate::places::Places;
+use crate::places::{within, Places};
 use crate::recycle::{Kept, Recycler};
 use crate::tree::{Dir, DirId, Tree, LINK};
 use crate::win::{self, Looked, OpenError};
@@ -251,7 +251,11 @@ struct Maybe {
 /// Fills [`Check::found`], the files worth most first, leaving out any shorter
 /// than `least`. Reads at the lowest priority Windows has, one file at a time
 /// per disk, so that whatever else the PC is doing goes first.
-pub fn find(folders: &[Folder], least: u64, check: &Check) {
+///
+/// With `near`, such as `E:\`, only files there and whatever could be a copy of
+/// one of them are read. The rest is dropped as soon as its length is known.
+pub fn find(folders: &[Folder], least: u64, near: &str, check: &Check) {
+    let asked = |path: &str| near.is_empty() || within(path, near);
     check.begin(1, folders.len() as u64);
     let listed = Mutex::new(Vec::new());
     each(
@@ -269,7 +273,7 @@ pub fn find(folders: &[Folder], least: u64, check: &Check) {
     for m in listed.into_inner().unwrap() {
         same.entry(m.length).or_default().push(m);
     }
-    same.retain(|_, all| all.len() > 1);
+    same.retain(|_, all| all.len() > 1 && all.iter().any(|m| asked(&m.path)));
     let mut all: Vec<Maybe> = same.into_values().flatten().collect();
     // Neighbours on the drive one after another.
     all.sort_by(|a, b| a.path.cmp(&b.path));
@@ -312,7 +316,7 @@ pub fn find(folders: &[Folder], least: u64, check: &Check) {
     }
     let mut alike: Vec<Group> = alike
         .into_iter()
-        .filter(|(_, files)| files.len() > 1)
+        .filter(|(_, files)| files.len() > 1 && files.iter().any(|f| asked(&f.path)))
         .map(|((length, _), files)| Group {
             length,
             read: Mutex::new((0, vec![None; files.len()])),

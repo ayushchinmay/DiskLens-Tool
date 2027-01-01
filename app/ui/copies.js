@@ -26,6 +26,8 @@ const picked = new Map();  // what the user ticked: 'set file' to both
 const id = (t, f) => `${t.id} ${f.id}`;
 // Clearing one of these could stop something from working.
 const needed = (f) => !!f.app || f.needed;
+// "pictures on drive E", for a drive and a type that may both be empty.
+const what = (s) => `${s.only ? page.named(s.only) : s.root ? 'files' : 'all files'}${s.root ? ` on drive ${s.root[0]}` : ''}`;
 const total = (list) => list.reduce((n, p) => n + p.file.bytes, 0);
 
 export function begin(given, lent) {
@@ -50,7 +52,7 @@ async function load() {
   if (mine !== asked) return;
   if (got.number !== data?.number || got.running) picked.clear();
   const about = [root, text, only, most].join('|');
-  const same = (got.running || got.busy != null) && seen === about && ['number', 'running', 'busy', 'stopped', 'count'].every((k) => data?.[k] === got[k]);
+  const same = (got.running || got.busy != null) && seen === about && ['number', 'running', 'busy', 'stopped', 'count'].every((k) => JSON.stringify(data?.[k]) === JSON.stringify(got[k]));
   seen = about;
   data = got;
   const there = new Set(got.sets.flatMap((t) => t.files.map((f) => id(t, f))));
@@ -63,7 +65,7 @@ async function load() {
 async function find() {
   result = null;
   app.say('');
-  try { await call('find_copies', { only }); } catch (e) { app.say(String(e)); }
+  try { await call('find_copies', { root, only }); } catch (e) { app.say(String(e)); }
   load();
 }
 
@@ -71,17 +73,19 @@ async function find() {
 
 export function draw(box, tabs) {
   const again = data?.number && !data.running && !working;
+  const wider = data?.running && (data.scope.only !== only || data.scope.root !== root);
   const row = el('div', { className: 'row-of' }, tabs,
     only ? key(el('button', { className: 'pill', onclick: page.allTypes }, 'Show all types'), 'all types') : null,
-    data?.running && data.only !== only ? key(el('button', { className: 'pill', title: 'Stops comparing everything else, so this is quicker', onclick: find }, `Compare only ${page.named(only)}`), 'narrow') : null,
+    wider ? key(el('button', { className: 'pill', title: 'Stops comparing everything else, so this is quicker', onclick: find }, `Compare only ${what({ root, only })}`), 'narrow') : null,
     again ? key(el('button', { className: 'pill', onclick: find }, 'Look again'), 'again') : null);
   if (!data) return box.replaceChildren(el('header', {}, el('strong', {}, 'Looking'), row));
   if (!data.number) {
     return box.replaceChildren(el('header', {}, el('strong', {}, 'Copies'), row), ...[undoLine()].filter(Boolean),
       el('div', { className: 'start' }, el('h1', {}, 'Find files you have twice'),
-        el('p', {}, only ? `This looks at ${page.named(only)} only, which is quicker. It compares what is in them, whatever they are called. You can keep using your PC.`
-          : 'This compares what is in your files, whatever they are called. It can take a while. You can keep using your PC. To be quicker, pick a type on the left first.'),
-        data.busy != null ? el('p', {}, `The app is comparing ${page.named(data.busy)} now. Starting this stops that.`) : null,
+        el('p', {}, root ? `This looks for copies of ${only ? `the ${page.named(only)}` : 'what is'} on drive ${root[0]}${drives.length > 1 ? ', also on your other drives' : ''}. It compares what is in the files, whatever they are called. You can keep using your PC.`
+          : only ? `This looks at ${page.named(only)} only, which is quicker. It compares what is in them, whatever they are called. You can keep using your PC.`
+            : `This compares what is in your files, whatever they are called. It can take a while. You can keep using your PC. To be quicker, pick ${drives.length > 1 ? 'a drive or a type' : 'a type on the left'} first.`),
+        data.busy ? el('p', {}, `The app is comparing ${what(data.busy)} now. Starting this stops that.`) : null,
         key(el('button', { className: 'pill main', onclick: find }, 'Find copies'), 'find')));
   }
   const sets = data.sets;
@@ -89,14 +93,14 @@ export function draw(box, tabs) {
   box.replaceChildren(
     el('header', {},
       el('strong', {}, !none ? size(data.extra) : data.running ? 'Looking' : data.stopped ? 'None so far' : 'No copies'),
-      none ? null : el('span', {}, `in copies${only ? ` of ${page.named(only)}` : ''}${data.running ? ' so far' : ''}`),
+      none ? null : el('span', {}, `in copies${only || root ? ` of ${what({ root, only })}` : ''}${data.running ? ' so far' : ''}`),
       row,
       data.running ? el('p', {}, 'You can keep using your PC.') : none ? null : el('p', {}, 'These hold exactly the same. Tick the ones you don\'t need. One of each always stays.'),
       data.stopped && !data.running ? el('p', {}, 'You stopped early, so there may be more.') : null),
     el('div', { className: 'scroll' }, ...[
       outcome() || undoLine(),
       ...sets.map(set),
-      none && !data.running ? el('div', { className: 'empty' }, text ? 'No copies match that.' : data.stopped ? 'None were found before you stopped.' : only ? `No ${page.named(only)} of 1 MB or more are there twice.` : 'None of your files of 1 MB or more is there twice.') : null,
+      none && !data.running ? el('div', { className: 'empty' }, text ? 'No copies match that.' : data.stopped ? 'None were found before you stopped.' : only || root ? `No copies of ${what({ root, only })} were found.` : 'None of your files of 1 MB or more is there twice.') : null,
       data.count > sets.length ? key(el('button', { className: 'pill more', onclick: () => { most += MORE; load(); } }, `Show more of ${plural(data.count, 'set')}`), 'more') : null,
       data.running ? null : el('p', { className: 'foot' }, ['Files under 1 MB are not compared, nor what belongs to Windows, apps and games.',
         data.unread ? `${plural(data.unread, 'file')} could not be read, mostly because something is using ${data.unread > 1 ? 'them' : 'it'}.` : ''].filter(Boolean).join(' ')),

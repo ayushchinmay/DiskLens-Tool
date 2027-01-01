@@ -18,7 +18,33 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// The last check of each type, which stay until the app closes.
+/// What a check looks at.
+#[derive(Clone, Default, PartialEq, Serialize)]
+pub struct Scope {
+    /// Files on this drive and their copies anywhere, or nothing for every one.
+    root: String,
+    /// One type, or one ending such as `.mp4`, or nothing for every one.
+    only: String,
+}
+
+impl Scope {
+    pub fn new(root: &str, only: &str) -> Self {
+        Scope {
+            root: root.into(),
+            only: only.into(),
+        }
+    }
+
+    /// Whether it finds everything that `other` does.
+    fn covers(&self, other: &Scope) -> bool {
+        let end = other.only.strip_prefix('.');
+        let type_fits = self.only.is_empty() || self.only == other.only;
+        (self.root.is_empty() || self.root == other.root)
+            && (type_fits || end.is_some_and(|e| kind(e) == self.only))
+    }
+}
+
+/// The last check of each scope, which stay until the app closes.
 #[derive(Default)]
 pub struct Kept(Mutex<Vec<Last>>);
 
@@ -26,8 +52,7 @@ pub struct Kept(Mutex<Vec<Last>>);
 struct Last {
     /// Counts up from one. The window has to name it to clear anything.
     number: u64,
-    /// The type or ending it looked at, or nothing for every file.
-    only: String,
+    scope: Scope,
     running: bool,
     check: Arc<Check>,
 }
@@ -37,17 +62,14 @@ impl Kept {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The check to show for a type. First one the user has just started for it,
+    /// The check to show for a scope. First one the user has just started for it,
     /// then the latest that went to the end, then the latest.
-    fn about(&self, only: &str) -> Option<Last> {
-        let end = only.strip_prefix('.');
+    fn about(&self, scope: &Scope) -> Option<Last> {
         let all = self.lock();
-        let fits = all.iter().filter(|l| {
-            l.only.is_empty() || l.only == only || end.is_some_and(|e| kind(e) == l.only)
-        });
+        let fits = all.iter().filter(|l| l.scope.covers(scope));
         fits.max_by_key(|l| {
             let stopped = l.check.stop.load(Relaxed);
-            let started = l.running && !stopped && l.only == only;
+            let started = l.running && !stopped && l.scope == *scope;
             (started, !l.running && !stopped, !stopped, l.number)
         })
         .cloned()
@@ -58,9 +80,8 @@ impl Kept {
     }
 }
 
-/// Compares the files on every scanned drive, in the background. With `only`,
-/// just those of one type, or with one ending such as `.mp4`.
-pub fn find(store: &Arc<Store>, only: &str) -> Result<(), String> {
+/// Compares the files on the scanned drives, in the background.
+pub fn find(store: &Arc<Store>, scope: Scope) -> Result<(), String> {
     if store.progress().running {
         return Err("Wait for the clean-up to finish first.".into());
     }
@@ -68,7 +89,7 @@ pub fn find(store: &Arc<Store>, only: &str) -> Result<(), String> {
     let number = {
         let mut all = store.copies.lock();
         let going = |l: &Last| l.running && !l.check.stop.load(Relaxed);
-        if all.iter().any(|l| going(l) && l.only == only) {
+        if all.iter().any(|l| going(l) && l.scope == scope) {
             return Err("Already looking.".into());
         }
         // One at a time, and this is the one the user wants now.
@@ -76,22 +97,22 @@ pub fn find(store: &Arc<Store>, only: &str) -> Result<(), String> {
             l.check.stop.store(true, Relaxed);
         }
         let number = all.iter().map(|l| l.number).max().unwrap_or(0) + 1;
-        all.retain(|l| l.running || l.only != only);
+        all.retain(|l| l.running || l.scope != scope);
         all.push(Last {
             number,
-            only: only.into(),
+            scope: scope.clone(),
             running: true,
             check: check.clone(),
         });
         number
     };
-    let (store, only) = (store.clone(), only.to_string());
+    let store = store.clone();
     std::thread::spawn(move || {
         let before = |l: &Last| l.running && l.number < number;
         while store.copies.lock().iter().any(before) {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let run = std::panic::AssertUnwindSafe(|| look(&store, &only, &check));
+        let run = std::panic::AssertUnwindSafe(|| look(&store, &scope, &check));
         if std::panic::catch_unwind(run).is_err() {
             // Part of a check proves nothing about what it did not finish, but
             // what it did find was compared in full.
@@ -105,7 +126,7 @@ pub fn find(store: &Arc<Store>, only: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn look(store: &Store, only: &str, check: &Check) {
+fn look(store: &Store, scope: &Scope, check: &Check) {
     if check.stop.load(Relaxed) {
         return;
     }
@@ -129,8 +150,8 @@ fn look(store: &Store, only: &str, check: &Check) {
             ));
         }
     }
-    pick(&mut all, only);
-    copies::find(&all, BIG_FILE, check);
+    pick(&mut all, &scope.only);
+    copies::find(&all, BIG_FILE, &scope.root, check);
 }
 
 /// Leaves out every file that is not of this type, before any is opened.
@@ -152,9 +173,9 @@ pub struct CopiesView {
     /// Which check this is, or zero if there was none yet.
     number: u64,
     /// What it looked at, which can be more than is shown.
-    only: String,
+    scope: Scope,
     /// What another check is looking at now, if there is one.
-    busy: Option<String>,
+    busy: Option<Scope>,
     running: bool,
     /// The user stopped it, so there may be more.
     stopped: bool,
@@ -197,15 +218,16 @@ pub struct CopyView {
 /// type `only`, and with a name that fits `text`. Lists `most` of them and
 /// counts the rest.
 pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> CopiesView {
-    let last = store.copies.about(only);
+    let asked = Scope::new(root, only);
+    let last = store.copies.about(&asked);
     let Last {
         number,
-        only: wide,
+        scope,
         running,
         check,
     } = last.unwrap_or_else(|| Last {
         number: 0,
-        only: only.into(),
+        scope: asked,
         running: false,
         check: Arc::default(),
     });
@@ -215,7 +237,7 @@ pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> C
         .lock()
         .iter()
         .find(other)
-        .map(|l| l.only.clone());
+        .map(|l| l.scope.clone());
     let want = Pattern::new(text);
     let name = |path: &str| split(path).map_or(String::new(), |p| p.1.to_string());
     let (mut count, mut extra) = (0, 0);
@@ -284,7 +306,7 @@ pub fn view(store: &Store, root: &str, text: &str, only: &str, most: usize) -> C
         .sum();
     CopiesView {
         number,
-        only: wide,
+        scope,
         busy,
         running,
         stopped: check.stop.load(Relaxed),
@@ -425,7 +447,7 @@ mod tests {
             project: false,
         };
         let check = keep(store, "", false);
-        copies::find(&[folder], 1, &check);
+        copies::find(&[folder], 1, "", &check);
     }
 
     fn keep(store: &Store, only: &str, running: bool) -> Arc<Check> {
@@ -434,7 +456,7 @@ mod tests {
         let number = all.iter().map(|l| l.number).max().unwrap_or(0) + 1;
         all.push(Last {
             number,
-            only: only.into(),
+            scope: Scope::new("", only),
             running,
             check: check.clone(),
         });
@@ -554,10 +576,13 @@ mod tests {
 
         let pictures = keep(&store, "Pictures", true);
         let seen = view(&store, "", "", "Videos", 10);
-        assert_eq!((seen.number, seen.busy.as_deref()), (1, Some("Pictures")));
+        assert_eq!(
+            (seen.number, seen.busy.map(|b| b.only)),
+            (1, Some("Pictures".into()))
+        );
         // A new one stops what is running, and waits for it to end.
-        assert!(find(&store, "Pictures").is_err());
-        find(&store, "Videos").unwrap();
+        assert!(find(&store, Scope::new("", "Pictures")).is_err());
+        find(&store, Scope::new("", "Videos")).unwrap();
         assert!(pictures.stop.load(Relaxed));
         let running = |n: u64| store.copies.numbered(n).is_some_and(|l| l.running);
         std::thread::sleep(Duration::from_millis(100));
@@ -576,6 +601,23 @@ mod tests {
         keep(&store, "Videos", true);
         assert_eq!((shown("Videos"), shown(".mp4"), shown("")), (6, 5, 5));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_wider_check_answers_for_a_narrower_one() {
+        let covers =
+            |a: (&str, &str), b: (&str, &str)| Scope::new(a.0, a.1).covers(&Scope::new(b.0, b.1));
+        let all = ("", "");
+        for narrow in [all, ("E:\\", ""), ("", "Videos"), ("E:\\", ".mp4")] {
+            assert!(covers(all, narrow) && covers(narrow, narrow), "{narrow:?}");
+            assert!(narrow == all || !covers(narrow, all), "{narrow:?}");
+        }
+        assert!(covers(("E:\\", ""), ("E:\\", "Videos")));
+        assert!(covers(("", "Videos"), ("E:\\", ".mp4")));
+        assert!(!covers(("E:\\", ""), ("D:\\", "")));
+        assert!(!covers(("E:\\", ""), ("", "Videos")));
+        assert!(!covers(("", "Videos"), ("E:\\", "")));
+        assert!(!covers(("", ".mp4"), ("", "Videos")));
     }
 
     #[test]
