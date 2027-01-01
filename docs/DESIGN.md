@@ -142,7 +142,8 @@ Three things Windows gets wrong, and what DiskLens Tool does:
 - The two talk over a pipe with a random name that only you and administrators can open, and the app checks that the other end is the copy it started. The helper ends when the window closes.
 - The result is saved like any other scan. A quick refresh then catches up with whatever changed while it was being read.
 - Folders that Windows hides from normal users, such as restore points, get their real size. Later refreshes keep that size until the next fast scan.
-- If anything fails, a normal scan runs instead. Saying no to Windows is fine and shows no error.
+- If anything fails, a normal scan runs instead, and the window says that it took longer but is complete. The reason shows when pointing at the message. Saying no to Windows is fine and shows no error.
+- **Windows error 50 (not supported)** comes from how the app was started, not from the drive. A program that is started by an app from a package (here, the Claude desktop app) stays in that package's group. On a drive where Windows' container driver `wcifs` is active, it lets such a program open the drive but refuses to read it, also as administrator. Measured on 1 January 2027 with the same build: D:, the only drive with that driver, failed when started that way and took 0.8 s when started from Explorer. The other drives worked both ways. Reading the whole disk instead of the drive gets around it, but is left out: encrypted drives make no sense that way, and the normal scan is complete anyway.
 
 Checked against Linux's NTFS tools on four made-up drives (different block sizes, hard links, sparse and compressed files): every folder and file count matched. Run on real drives on 1 January 2027, from the saved scans:
 

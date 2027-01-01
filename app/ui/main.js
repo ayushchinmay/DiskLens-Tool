@@ -67,8 +67,11 @@ async function refresh(how) {
 async function reveal(item) {
   try { await call('reveal', { path: item.path }); } catch (e) { say(String(e)); }
 }
+// Anything after a line break is a reason, for those who point at the text.
 function say(text) {
-  $('notice').textContent = text;
+  const [first, ...why] = text.split('\n');
+  $('notice').textContent = first;
+  $('notice').title = why.join('\n');
   $('notice').hidden = !text;
 }
 

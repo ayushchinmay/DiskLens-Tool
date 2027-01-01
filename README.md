@@ -190,9 +190,11 @@ A quick refresh needs Windows' own list of changes. exFAT drives, such as many U
 </details>
 
 <details>
-<summary><b>"The fast scan didn't work, so this was a normal one"</b></summary>
+<summary><b>"The fast scan wasn't possible this time"</b></summary>
 
-Your result is complete. It only took longer. The message says why.
+Your numbers are complete. The app used the normal scan instead, which takes longer. Point at the message to see why.
+
+If it keeps happening, close the app and open it from its own icon. Windows can block the fast scan when another program started the app.
 </details>
 
 <details>
