@@ -13,6 +13,8 @@ A free, open-source disk space app for Windows, made for everyone and not only f
 ![Built with Rust and Tauri](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri-9b87f5?style=flat-square)
 ![No tracking](https://img.shields.io/badge/tracking-none-eb5f5f?style=flat-square)
 
+**[Download for Windows](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe)**
+
 [Features](#features) · [Take a look](#take-a-look) · [Get started](#get-started) · [How to](#how-to) · [Is it safe?](#is-it-safe) · [Troubleshooting](#troubleshooting)
 
 <picture>
@@ -81,18 +83,15 @@ What kinds of files fill a drive, and the biggest ones first.
 
 ## Get started
 
-There is no ready-made download yet, so for now you build it yourself. It takes a few minutes.
+**[Download DiskLens-Tool.exe](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest/download/DiskLens-Tool.exe)** for 64-bit Windows 10 or 11. It is one file of about 12 MB, and there is nothing to install.
 
-**You need** Windows 10 or 11, [Rust](https://rustup.rs), and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (tick *Desktop development with C++*).
+1. Save it wherever you like, and open it.
+2. Press **Scan all drives**. Scanning only looks. It never changes your files.
 
-```powershell
-git clone https://github.com/ayushchinmay/DiskLens-Tool.git
-cd DiskLens-Tool
-cargo build --release -p disklens
-.\target\release\disklens.exe
-```
+> [!IMPORTANT]
+> Windows may say it "protected your PC". The app is new and isn't signed with a paid certificate, so Windows doesn't know it yet. If you got the file from this page and want to go ahead, choose **More info**, then **Run anyway**. To be sure first, [check the file](#troubleshooting) or [build it yourself](#build-it-yourself).
 
-Then press **Scan all drives**. Scanning only looks. It never changes your files.
+To remove the app, delete the file and the folder `%LOCALAPPDATA%\DiskLens`.
 
 ## How to
 
@@ -137,6 +136,18 @@ That question shaped the whole app.
 - **Code projects are kept apart,** under *For developers*. Clearing those means a new install or build, so they are never called safe.
 
 ## Troubleshooting
+
+<details>
+<summary><b>How do I check that my download is the real one?</b></summary>
+
+Open PowerShell in the folder with the file and run:
+
+```powershell
+Get-FileHash .\DiskLens-Tool.exe
+```
+
+The result should match the line in `SHA256SUMS.txt` on the [release page](https://github.com/ayushchinmay/DiskLens-Tool/releases/latest).
+</details>
 
 <details>
 <summary><b>I cleared things, but I have no more space than before</b></summary>
@@ -206,7 +217,18 @@ Close the app and delete `%LOCALAPPDATA%\DiskLens`. It holds the saved scans, th
 
 Still stuck? [Open an issue](https://github.com/ayushchinmay/DiskLens-Tool/issues) and say what you did, what you expected and what happened. Leave out folder names you would rather keep private.
 
-## For developers
+## Build it yourself
+
+**You need** Windows 10 or 11, [Rust](https://rustup.rs), and the [Visual Studio C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) (tick *Desktop development with C++*).
+
+```powershell
+git clone https://github.com/ayushchinmay/DiskLens-Tool.git
+cd DiskLens-Tool
+cargo build --release -p disklens
+.\target\release\disklens.exe
+```
+
+### What is where
 
 | Folder | |
 |---|---|
