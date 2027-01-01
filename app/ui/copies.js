@@ -219,7 +219,7 @@ function outcome() {
     el('b', {}, title), words ? el('p', {}, words) : null,
     r.left?.length ? el('details', { open: !r.count && !r.back }, el('summary', {}, `${plural(r.left.length, 'file')} stayed where ${r.left.length > 1 ? 'they were' : 'it was'}`),
       ...r.left.slice(0, 30).map((l) => el('p', { title: l.path }, el('b', {}, l.title), ` ${l.why}`))) : null,
-    r.count && data.undo ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', onclick: putBack }, 'Put back'), 'back')) : null,
+    (r.count || r.left?.length) && data.undo ? el('div', { className: 'buttons' }, key(el('button', { className: 'pill main', onclick: putBack }, 'Put back'), 'back')) : null,
     key(el('button', { className: 'icon', title: 'Dismiss', ariaLabel: 'Dismiss', onclick: () => { result = null; page.redraw(); } }, '×'), 'dismiss'));
 }
 

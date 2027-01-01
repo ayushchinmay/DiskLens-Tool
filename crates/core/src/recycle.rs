@@ -270,16 +270,19 @@ impl IFileOperationProgressSink_Impl for Watch_Impl {
     }
 }
 
+/// The folder an item in the bin is in, and its name there without the "$R".
+fn bin_and_name(in_bin: &str) -> Option<(&str, &str)> {
+    let (bin, name) = crate::clean::split(in_bin)?;
+    // Drives like exFAT have one bin for everyone. Others have a folder for
+    // each user inside it.
+    let inside = format!("{}\\", bin.to_lowercase()).contains(":\\$recycle.bin\\");
+    name.strip_prefix("$R").filter(|_| inside).map(|n| (bin, n))
+}
+
 /// Puts something [`Recycler::recycle`] moved back where it was. If there is
 /// something new in its place, both stay as they are.
 pub fn put_back(in_bin: &str, place: &str) -> Result<(), String> {
-    let (bin, name) = crate::clean::split(in_bin).ok_or("It is not in the Recycle Bin.")?;
-    let Some(rest) = name
-        .strip_prefix("$R")
-        .filter(|_| bin.to_lowercase().contains(":\\$recycle.bin\\"))
-    else {
-        return Err("It is not in the Recycle Bin.".into());
-    };
+    let (bin, rest) = bin_and_name(in_bin).ok_or("It is not in the Recycle Bin.")?;
     let wide = |p: &str| {
         let mut w = crate::win::verbatim(&crate::win::wide(p));
         if w.last() != Some(&0) {
@@ -336,4 +339,30 @@ pub fn empty_bin(root: &str) -> Result<(), String> {
             e.message()
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_what_is_in_a_bin_on_every_kind_of_drive() {
+        let user = r"C:\$Recycle.Bin\S-1-5-21-1";
+        for (path, want) in [
+            (format!(r"{user}\$RAB12.txt"), Some((user, "AB12.txt"))),
+            // exFAT
+            (
+                r"G:\$RECYCLE.BIN\$RAB12".into(),
+                Some((r"G:\$RECYCLE.BIN", "AB12")),
+            ),
+            (format!(r"{user}\$IAB12.txt"), None),
+            (r"G:\$RECYCLE.BIN\desktop.ini".into(), None),
+            (r"G:\$RECYCLE.BIN".into(), None),
+            (r"G:\$RECYCLE.BIN2\$RAB12".into(), None),
+            (r"G:\mine\$RECYCLE.BIN\$RAB12".into(), None),
+            (r"G:\$RAB12".into(), None),
+        ] {
+            assert_eq!(bin_and_name(&path), want, "{path}");
+        }
+    }
 }
