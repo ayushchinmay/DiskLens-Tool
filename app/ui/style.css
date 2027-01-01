@@ -16,6 +16,8 @@
   --shadow: 0 1px 2px rgba(17, 17, 20, .05), 0 6px 18px rgba(17, 17, 20, .05);
   --c1: #6a4ce2; --c2: #ec4647; --c3: #257de0; --c4: #f47230;
   --c5: #00b894; --c6: #f2a600; --c7: #ee7fac; --c8: #008a17;
+  /* From the past week to years ago: one colour that stands out less and less. */
+  --a1: #ac1f00; --a2: #c53b00; --a3: #d2600c; --a4: #c68b64; --a5: #b6aba2;
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -35,6 +37,7 @@
     --shadow: none;
     --c1: #9887ef; --c2: #eb6263; --c3: #338ced; --c4: #e76624;
     --c5: #00a888; --c6: #d28e05; --c7: #e24d8b; --c8: #0aac23;
+    --a1: #ffc047; --a2: #fa8c1a; --a3: #d15a1f; --a4: #8c4f38; --a5: #524742;
   }
 }
 
@@ -43,8 +46,12 @@
 .k0 { --k: var(--none); --on: var(--ink); }
 .k1 { --k: var(--c1); } .k2 { --k: var(--c2); } .k3 { --k: var(--c3); } .k4 { --k: var(--c4); }
 .k5 { --k: var(--c5); } .k6 { --k: var(--c6); } .k7 { --k: var(--c7); } .k8 { --k: var(--c8); }
+.a0 { --k: var(--none); --on: var(--ink); }
+.a1 { --k: var(--a1); --on: #111114; } .a2 { --k: var(--a2); --on: #111114; } .a3 { --k: var(--a3); --on: #111114; }
+.a4 { --k: var(--a4); --on: #ffffff; } .a5 { --k: var(--a5); --on: #ffffff; }
 @media (prefers-color-scheme: light) {
   .k1, .k8 { --on: #ffffff; --veil: rgba(0, 0, 0, .2); }
+  .a1, .a2 { --on: #ffffff; } .a4, .a5 { --on: #111114; }
 }
 
 * { box-sizing: border-box; }
@@ -123,6 +130,11 @@ svg { width: 16px; height: 16px; flex: none; }
 #as button { display: grid; place-items: center; width: 34px; height: 30px; border-radius: 10px; color: var(--ink-2); }
 #as button:hover { background: var(--hover); }
 #as button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+#by-age { flex: none; display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 9px; border-radius: 10px; font-weight: 600; color: var(--ink-2); }
+#by-age:hover { background: var(--hover); }
+#by-age[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0, 0, 0, .14); }
+#ages { flex: none; margin: -2px 0 2px 2px; color: var(--ink-2); }
+#ages b { padding: 4px 4px 4px 8px; color: var(--ink); }
 #divider { position: relative; cursor: ew-resize; touch-action: none; }
 #divider::after { content: ""; position: absolute; left: 5px; top: 50%; width: 4px; height: 44px; margin-top: -22px; border-radius: 2px; background: var(--track); transition: background-color .16s, height .16s, margin .16s; }
 #divider:hover::after { height: 72px; margin-top: -36px; background: var(--ink-2); }

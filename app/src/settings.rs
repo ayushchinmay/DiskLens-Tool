@@ -16,6 +16,8 @@ pub struct Settings {
     pub theme: String,
     /// `rings`, or blocks.
     pub map: String,
+    /// The map is coloured by how long ago things were added or changed.
+    pub ages: bool,
     /// `vivid`, or soft.
     pub colours: String,
     /// `more`, or only the big things.

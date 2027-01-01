@@ -831,6 +831,7 @@ pub struct Entry {
     /// Size on disk. Zero for folders; ask the tree for those.
     pub bytes: u64,
     pub modified: i64,
+    pub created: i64,
     pub file_id: u64,
 }
 
@@ -849,6 +850,7 @@ pub fn list_folder(path: &[u16]) -> Result<Vec<Entry>, OpenError> {
                 size_on_disk(&e, &handle, false).0
             },
             modified: e.modified,
+            created: e.created,
             file_id: e.file_id,
         });
     })?;

@@ -3,10 +3,12 @@
 import { face } from './faces.js';
 import * as map from './map.js';
 import * as settings from './settings.js';
-import { call, $, el, icon, key, plural, size, percent, rootOf, day, tip, moveTip, hideTip, menu, saveTable } from './kit.js';
+import { call, $, el, icon, key, plural, size, percent, rootOf, since, tip, moveTip, hideTip, menu, saveTable } from './kit.js';
 
 const COLOURS = 8;
 const SIDE = 'side width';
+// How long ago: what the key says, and what a row has room for.
+const AGES = [['Past week', 'Week'], ['Past month', 'Month'], ['Past 6 months', '6 mo'], ['Past 2 years', '2 yrs'], ['Older', 'Older']];
 
 let app;                   // what main.js lends us
 let path = '';             // '' is all drives
@@ -20,6 +22,7 @@ const open = new Set();    // folders unfolded in the list
 const given = new Map();   // colours, by the folder they were given in
 const known = new Map();   // what the app says about a path
 let as = 'blocks';         // or 'rings'
+let ages = false;          // coloured by age
 
 export const parentOf = (p) => {
   if (p.length <= 3) return '';
@@ -39,14 +42,19 @@ export function begin(lent) {
   });
   $('map').addEventListener('keydown', onKey);
   for (const s of ['blocks', 'rings']) $(`as-${s}`).onclick = () => settings.set({ map: s });
+  $('by-age').onclick = () => settings.set({ ages: !ages });
+  $('ages').replaceChildren(el('b', {}, 'Added or changed'), ...AGES.map(([text], n) => el('span', { className: `a${n + 1}` }, el('i', {}), text)));
   settings.follow((s) => {
-    const was = as;
+    const [was, turned] = [as, !!s.ages !== ages];
     as = s.map === 'rings' ? 'rings' : 'blocks';
+    ages = !!s.ages;
     map.style(s);
+    $('by-age').setAttribute('aria-pressed', String(ages));
     for (const b of ['blocks', 'rings']) $(`as-${b}`).setAttribute('aria-pressed', String(as === b));
     if (!view || $('looking').hidden) return;
     drawMap();
-    if (was !== as) map.zoom(null, null);
+    if (turned) { drawList(); drawCard(); }
+    if (was !== as || turned) map.zoom(null, null);
   });
   $('save').onclick = save;
   $('up').onclick = () => path && app.go(parentOf(path), path);
@@ -135,7 +143,11 @@ function drawCrumbs() {
 
 // ---- the map ----
 
+// A first scan only knows sizes until it is done.
+const byAge = () => ages && !view?.live;
+
 function blank(title, text) {
+  $('ages').hidden = true;
   const m = $('map');
   m.className = 'blank';
   m.replaceChildren(el('h1', {}, title), el('p', {}, text));
@@ -163,7 +175,8 @@ function drawMap() {
   const grow = live && m.className === 'live';
   m.className = live ? 'live' : '';
   const middle = found ? { name: 'found', size: plural(found.count, 'match').replace('matchs', 'matches') } : { name: nameOf(path), size: size(view.bytes), up: !!path };
-  map.draw(all, { as, middle, grow });
+  $('ages').hidden = !byAge();
+  map.draw(all, { as, middle, grow, byAge: byAge() });
   map.pick(picked);
 }
 
@@ -224,12 +237,12 @@ function row(item, most) {
           : item.bytes == null ? 'Added since the last scan' : '';
   const unfolds = !!item.inside?.length;
   const none = item.kind === 'link' || item.leftOut || (view.live && !found && !item.bytes);
-  const r = el('div', { className: `row k${item.k}`, tabIndex: -1, style: { '--in': item.level - 1 } },
+  const r = el('div', { className: `row ${byAge() ? `a${item.age || 0}` : `k${item.k}`}`, tabIndex: -1, style: { '--in': item.level - 1 } },
     unfolds ? el('button', { className: 'turn', tabIndex: -1, ariaHidden: 'true', onclick: (e) => { e.stopPropagation(); fold(item); }, ondblclick: (e) => e.stopPropagation() }, icon('more')) : el('span', {}),
     el('span', { className: 'chip' }, icon(pic)),
     el('span', { className: 'label' }, el('b', {}, item.name), note ? el('small', {}, note) : null),
     el('span', { className: 'size' }, none ? '' : size(item.bytes)),
-    el('span', { className: 'part' }, none || !whole() || !item.bytes ? '' : percent(item.bytes, whole())),
+    el('span', { className: 'part' }, none ? '' : byAge() ? AGES[item.age - 1]?.[1] || '' : whole() && item.bytes ? percent(item.bytes, whole()) : ''),
     el('span', { className: 'share' }, el('i', { style: { width: `${((item.bytes || 0) / most) * 100}%` } })));
   r.item = item;
   r.setAttribute('role', 'treeitem');
@@ -321,6 +334,15 @@ function onKey(e) {
 
 // ---- saying what something is ----
 
+/// When it came or changed. A folder holds things of every age, so it says how
+/// old most of it is, and whether a real part of it is new.
+function aged(item) {
+  if (!byAge() || !item.age) return null;
+  if (item.since) return el('p', {}, `Added or changed ${since(item.since)}`);
+  const most = item.age === AGES.length ? 'Mostly over 2 years old' : `Mostly from the ${AGES[item.age - 1][0].toLowerCase()}`;
+  return el('p', {}, item.age > 1 && item.week > item.bytes / 100 ? `${most}, with ${size(item.week)} from the past week` : most);
+}
+
 /// What the app knows about a path. Asked for once, then remembered.
 function facts(item) {
   if (view?.live || item.kind === 'rest' || item.kind === 'link') return Promise.resolve(null);
@@ -346,7 +368,8 @@ function about(item, e) {
   tip(e, [
     el('b', {}, item.name),
     el('span', {}, `${size(item.bytes)}${whole() ? `, ${percent(item.bytes, whole())}` : ''}`),
-    around.length ? el('span', { className: 'place' }, around.slice(-3).join(' › ')) : null]);
+    around.length ? el('span', { className: 'place' }, around.slice(-3).join(' › ')) : null,
+    aged(item)]);
   facts(item).then((f) => {
     if (asked !== item || $('tip').hidden || !f) return;
     const t = $('tip');
@@ -364,14 +387,15 @@ function drawCard() {
   const trail = [];
   for (let n = item.up; n; n = n.up) trail.unshift(n);
   const more = el('div', {});
-  box.replaceChildren(
+  box.replaceChildren(...[
     el('header', { title: item.path }, el('h2', {}, item.name), el('span', { className: 'size' }, item.kind === 'link' || item.leftOut ? '' : size(item.bytes)),
       el('button', { className: 'icon', title: 'Close (Esc)', ariaLabel: 'Close', onclick: () => pick(null) }, '×')),
     trail.length ? el('div', { className: 'trail' }, ...trail.flatMap((n, i) => [i ? el('i', {}, '›') : null, el('button', { title: n.path, onclick: () => pick(n) }, n.name)])) : null,
+    aged(item),
     more,
     el('div', { className: 'buttons' },
       (item.kind === 'folder' || item.kind === 'drive') && !view?.live ? key(el('button', { className: 'pill main', title: 'Or double-click it', onclick: () => enter(item) }, 'Open'), 'open') : null,
-      key(el('button', { className: 'pill', onclick: () => app.reveal(item) }, 'Show in File Explorer'), 'reveal')));
+      key(el('button', { className: 'pill', onclick: () => app.reveal(item) }, 'Show in File Explorer'), 'reveal'))].filter(Boolean));
   facts(item).then((f) => {
     if (picked !== item || !f || !box.contains(more)) return;
     const first = origin(f);

@@ -2,7 +2,8 @@
 
 use crate::facts::{facts, scans, word, Facts, Who};
 use crate::settings::is_left_out;
-use crate::store::{Scanned, Store, Work};
+use crate::store::{now, Scanned, Store, Work};
+use disklens_core::age::{ages, group, latest, Ages};
 use disklens_core::apps::{self, How, Role};
 use disklens_core::changes;
 use disklens_core::clean::{self, Group, Safety};
@@ -10,7 +11,7 @@ use disklens_core::explain::{explain, tip, Kind, WORTH_SHOWING};
 use disklens_core::kinds::Pattern;
 use disklens_core::places::{within, Places};
 use disklens_core::recycle;
-use disklens_core::tree::{DirId, LINK, NO_ACCESS};
+use disklens_core::tree::{BigFile, DirId, LINK, NO_ACCESS};
 use disklens_core::{list_folder, volume, Tree};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -58,6 +59,8 @@ pub struct Item {
     files: u64,
     /// Seconds since 1970, or 0 when unknown.
     modified: i64,
+    #[serde(flatten)]
+    age: Age,
     blocked: bool,
     /// The user chose not to count it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -75,9 +78,67 @@ pub struct Inner {
     file: bool,
     bytes: u64,
     files: u64,
-    modified: i64,
+    #[serde(flatten)]
+    age: Age,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     inside: Vec<Inner>,
+}
+
+/// How long ago something was added or changed.
+#[derive(Serialize, Clone, Copy, Default)]
+pub struct Age {
+    /// As in [`disklens_core::age::group`]. For a folder, where most of it is.
+    age: u8,
+    /// A file's own time, in seconds since 1970.
+    #[serde(skip_serializing_if = "is_zero")]
+    since: i64,
+    /// How much of a folder is from the past week.
+    #[serde(skip_serializing_if = "is_zero")]
+    week: i64,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+impl Age {
+    fn file(created: i64, modified: i64, now: i64) -> Self {
+        let at = latest(created, modified, now);
+        Age {
+            age: group(at, now),
+            since: unix(at),
+            week: 0,
+        }
+    }
+}
+
+/// The ages of a whole scan, as of now.
+struct Aged {
+    now: i64,
+    dirs: Vec<Ages>,
+}
+
+impl Aged {
+    fn of(t: &Tree) -> Self {
+        let now = file_time(now());
+        Aged {
+            now,
+            dirs: ages(t, now),
+        }
+    }
+
+    fn dir(&self, id: DirId) -> Age {
+        let a = &self.dirs[id as usize];
+        Age {
+            age: a.most(),
+            since: 0,
+            week: a.week() as i64,
+        }
+    }
+
+    fn file(&self, f: &BigFile) -> Age {
+        Age::file(f.created, f.modified, self.now)
+    }
 }
 
 #[derive(Serialize)]
@@ -171,6 +232,7 @@ pub fn folder(store: &Store, path: &str) -> Result<FolderView, String> {
     // things deleted since the scan do not.
     let live = list_folder(&here);
     let blocked = live.is_err();
+    let aged = Aged::of(tree);
     let mut items = Vec::new();
     match live {
         Ok(entries) => {
@@ -182,7 +244,7 @@ pub fn folder(store: &Store, path: &str) -> Result<FolderView, String> {
             let base = String::from_utf16_lossy(&here);
             for e in entries {
                 match known.get(&e.name) {
-                    Some(&c) if e.is_dir => items.push(folder_item(tree, c, &base)),
+                    Some(&c) if e.is_dir => items.push(folder_item(tree, c, &base, &aged)),
                     _ => items.push(Item {
                         path: join(&base, &e.name),
                         name: e.name,
@@ -196,6 +258,7 @@ pub fn folder(store: &Store, path: &str) -> Result<FolderView, String> {
                         bytes: (!e.is_dir || e.is_link).then_some(e.bytes),
                         files: 0,
                         modified: unix(e.modified),
+                        age: Age::file(e.created, e.modified, aged.now),
                         blocked: false,
                         left_out: false,
                         inside: Vec::new(),
@@ -208,7 +271,7 @@ pub fn folder(store: &Store, path: &str) -> Result<FolderView, String> {
             items.extend(
                 tree.child_dirs(id)
                     .iter()
-                    .map(|&c| folder_item(tree, c, &base)),
+                    .map(|&c| folder_item(tree, c, &base, &aged)),
             );
             // An administrator's scan may have seen big files in here.
             items.extend(tree.child_files(id).iter().map(|&f| {
@@ -221,6 +284,7 @@ pub fn folder(store: &Store, path: &str) -> Result<FolderView, String> {
                     bytes: Some(f.bytes),
                     files: 0,
                     modified: unix(f.modified),
+                    age: aged.file(f),
                     blocked: false,
                     left_out: false,
                     inside: Vec::new(),
@@ -242,7 +306,7 @@ pub fn folder(store: &Store, path: &str) -> Result<FolderView, String> {
         .collect();
     for it in items.iter_mut().filter(|i| i.kind == "folder") {
         if let Some(&c) = big.get(&it.name) {
-            it.inside = nest(tree, c, least, DEEPEST);
+            it.inside = nest(tree, c, least, DEEPEST, &aged);
         }
     }
     Ok(FolderView {
@@ -271,15 +335,19 @@ fn all_drives(store: &Store) -> FolderView {
         .into_iter()
         .map(|(v, d)| {
             let s: Option<&Scanned> = d.scanned.as_deref();
+            let aged = s.map(|s| (s, Aged::of(&s.tree)));
             Item {
                 name: format!("{} {}", &v.root[..2], label(&v)),
                 kind: "drive",
                 bytes: Some(v.used()),
                 files: s.map_or(0, |s| s.tree.dirs[0].total_files),
                 modified: 0,
+                age: aged.as_ref().map_or_else(Age::default, |a| a.1.dir(0)),
                 blocked: false,
                 left_out: false,
-                inside: s.map_or_else(Vec::new, |s| nest(&s.tree, 0, least, DEEPEST)),
+                inside: aged.map_or_else(Vec::new, |(s, aged)| {
+                    nest(&s.tree, 0, least, DEEPEST, &aged)
+                }),
                 path: v.root,
             }
         })
@@ -319,6 +387,7 @@ pub fn live(store: &Store, root: &str) -> Vec<Item> {
             bytes: Some(bytes.load(Relaxed)),
             files: 0,
             modified: 0,
+            age: Age::default(),
             blocked: false,
             left_out: false,
             inside: Vec::new(),
@@ -361,11 +430,13 @@ pub fn search(store: &Store, text: &str) -> Found {
     let count = hits.len();
     hits.sort_unstable_by_key(|h| std::cmp::Reverse(h.0));
     hits.truncate(ROWS);
+    let mut aged: HashMap<usize, Aged> = HashMap::new();
     let items = hits
         .into_iter()
         .map(|(bytes, n, is_dir, i)| {
             let (root, s) = &scans[n];
             let t = &s.tree;
+            let aged = aged.entry(n).or_insert_with(|| Aged::of(t));
             let parent = if is_dir {
                 t.dirs[i as usize].parent
             } else {
@@ -373,7 +444,7 @@ pub fn search(store: &Store, text: &str) -> Found {
             };
             let base = String::from_utf16_lossy(&on_drive(t, parent, root));
             if is_dir {
-                return folder_item(t, i, &base);
+                return folder_item(t, i, &base, aged);
             }
             let f = &t.files[i as usize];
             let name = t.name_text(f.name);
@@ -384,6 +455,7 @@ pub fn search(store: &Store, text: &str) -> Found {
                 bytes: Some(bytes),
                 files: 0,
                 modified: unix(f.modified),
+                age: aged.file(f),
                 blocked: false,
                 left_out: false,
                 inside: Vec::new(),
@@ -393,7 +465,7 @@ pub fn search(store: &Store, text: &str) -> Found {
     Found { items, count }
 }
 
-fn folder_item(t: &Tree, id: DirId, base: &str) -> Item {
+fn folder_item(t: &Tree, id: DirId, base: &str, aged: &Aged) -> Item {
     let d = &t.dirs[id as usize];
     let name = t.name_text(d.name);
     Item {
@@ -407,6 +479,7 @@ fn folder_item(t: &Tree, id: DirId, base: &str) -> Item {
         bytes: Some(d.total_bytes),
         files: d.total_files,
         modified: unix(d.newest),
+        age: aged.dir(id),
         blocked: d.flags & NO_ACCESS != 0,
         left_out: false,
         inside: Vec::new(),
@@ -414,7 +487,7 @@ fn folder_item(t: &Tree, id: DirId, base: &str) -> Item {
 }
 
 /// Everything in a folder of more than `least` bytes, folders within folders.
-fn nest(t: &Tree, id: DirId, least: u64, deep: u32) -> Vec<Inner> {
+fn nest(t: &Tree, id: DirId, least: u64, deep: u32, aged: &Aged) -> Vec<Inner> {
     if deep == 0 {
         return Vec::new();
     }
@@ -426,8 +499,8 @@ fn nest(t: &Tree, id: DirId, least: u64, deep: u32) -> Vec<Inner> {
             file: false,
             bytes: d.total_bytes,
             files: d.total_files,
-            modified: unix(d.newest),
-            inside: nest(t, c, least, deep - 1),
+            age: aged.dir(c),
+            inside: nest(t, c, least, deep - 1, aged),
         });
     let files = t.child_files(id).iter().map(|&f| &t.files[f as usize]);
     let files = files.take_while(|f| f.bytes > least).map(|f| Inner {
@@ -435,7 +508,7 @@ fn nest(t: &Tree, id: DirId, least: u64, deep: u32) -> Vec<Inner> {
         file: true,
         bytes: f.bytes,
         files: 0,
-        modified: unix(f.modified),
+        age: aged.file(f),
         inside: Vec::new(),
     });
     let mut all: Vec<Inner> = dirs.chain(files).collect();

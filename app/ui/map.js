@@ -21,6 +21,7 @@ let hot = null, picked = null;
 let running = 0;
 let shades = new Map();
 let vivid = false, full = false;   // chosen in Settings
+let aged = false;          // coloured by age instead of by folder
 
 export function begin(hears) {
   on = hears;
@@ -49,11 +50,12 @@ export function style(s) {
 }
 
 /// Draws these things, biggest first. Each may hold more in `inside`.
-export function draw(items, { as, middle, grow }) {
+export function draw(items, { as, middle, grow, byAge }) {
   const was = grow ? new Map(tops.map((t) => [t.path, [t.x, t.y, t.w, t.h]])) : null;
   tops = items;
   shape = as;
   centre = middle;
+  aged = byAge;
   if (!box.contains(under)) box.replaceChildren(under, over);
   fitWindow();
   layOut();
@@ -224,22 +226,26 @@ const parse = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
 const mix = (a, b, part) => a.map((v, i) => Math.round(v + (b[i] - v) * part));
 const css = (c) => `rgb(${c.join(' ')})`;
 const light3 = (c) => (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) / 255;
+const tint = (n) => look(aged ? `a${n.age || 0}` : n.k);
 // Soft versions of each colour, mixed with the page behind it. A folder is a
 // quiet tray, and what lies in it is the same colour a little stronger.
 function look(k) {
   if (!shades.has(k)) {
     const get = (name) => parse(getComputedStyle(document.documentElement).getPropertyValue(name).trim());
-    const [colour, page] = [get(k ? `--c${k}` : '--none'), get('--page')];
+    const age = aged && k !== 'a0';
+    const [colour, page] = [get(age ? `--${k}` : k && !aged ? `--c${k}` : '--none'), get('--page')];
     const day = light.matches;
-    const mixed = (p) => { const c = mix(page, colour, p); return { fill: css(c), on: light3(c) > 0.52 ? '#111114' : '#ffffff' }; };
+    const mixed = (p) => { const c = mix(page, colour, p); return { fill: css(c), on: light3(c) > (age ? 0.45 : 0.52) ? '#111114' : '#ffffff' }; };
     // Vivid keeps the same order of strengths, closer to the full colour.
     const more = (p) => (vivid ? p + (1 - p) * 0.55 : p);
     const soft = (p) => mixed(more(p));
+    // An age is one exact colour at every depth, so it can be compared.
+    const same = (p) => (age ? mixed(1) : soft(p));
     shades.set(k, {
-      head: soft(day ? 0.62 : 0.66),
+      head: same(day ? 0.62 : 0.66),
       trays: (day ? [0.2, 0.28, 0.36, 0.42] : [0.24, 0.32, 0.39, 0.45]).map(soft),
-      tile: soft(day ? 0.55 : 0.6),
-      rings: (day ? [0.74, 0.6, 0.48, 0.38, 0.3] : [0.8, 0.66, 0.54, 0.44, 0.36]).map(soft),
+      tile: same(day ? 0.55 : 0.6),
+      rings: (day ? [0.74, 0.6, 0.48, 0.38, 0.3] : [0.8, 0.66, 0.54, 0.44, 0.36]).map(same),
     });
   }
   return shades.get(k);
@@ -271,7 +277,7 @@ function paint() {
   const line = plain.matches ? getComputedStyle(box).getPropertyValue('--ink') : '';
   const page = getComputedStyle(box).getPropertyValue('--page');
   for (const n of all) {
-    const c = look(n.k);
+    const c = tint(n);
     trace(pen, n);
     pen.fillStyle = (shape === 'rings' ? c.rings[n.depth] : n.kids ? c.trays[Math.min(n.depth, 3)] : n.depth ? c.tile : c.head).fill;
     pen.fill();
@@ -312,7 +318,7 @@ function name(n) {
   const big = !depth;
   const left = x + (big ? 11 : 7);
   const most = w - (big ? 20 : 13);
-  const c = look(n.k);
+  const c = tint(n);
   pen.fillStyle = (big ? c.head : n.kids ? c.trays[Math.min(depth, 3)] : c.tile).on;
   pen.globalAlpha = big ? 1 : 0.9;
   pen.font = big ? `650 14px ${TITLE}` : `500 11.5px ${FONT}`;
@@ -345,7 +351,7 @@ function ringName(n) {
   let tilt = along ? a + Math.PI / 2 : a;
   if (Math.cos(tilt) < 0) tilt += Math.PI;
   pen.rotate(tilt);
-  pen.fillStyle = look(n.k).rings[n.depth].on;
+  pen.fillStyle = tint(n).rings[n.depth].on;
   pen.fillText(text, -used / 2, 4);
   pen.restore();
 }

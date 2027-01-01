@@ -57,11 +57,13 @@
       <div id="place">
         <button id="up" class="icon" title="Up one folder (Backspace)" aria-label="Up one folder"><svg><use href="#i-up"/></svg></button>
         <div id="crumbs"></div>
+        <button id="by-age" title="Colour by how long ago things were added or changed"><svg aria-hidden="true"><use href="#i-clock"/></svg>Age</button>
         <div id="as" role="group" aria-label="Draw as">
           <button id="as-blocks" title="Blocks" aria-label="Blocks"><svg aria-hidden="true"><use href="#i-blocks"/></svg></button>
           <button id="as-rings" title="Rings" aria-label="Rings"><svg aria-hidden="true"><use href="#i-rings"/></svg></button>
         </div>
       </div>
+      <div id="ages" class="key" hidden></div>
       <div id="map" tabindex="0" role="group" aria-label="Map of this folder, by size. Arrow keys select, Page Down goes inside, Enter opens."></div>
     </section>
     <div id="divider" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Width of the list" title="Drag to resize. Double-click to hide or show the list."></div>
