@@ -785,11 +785,17 @@ impl Store {
         for m in mine {
             match recycle::put_back(&m.in_bin, &m.place) {
                 Ok(()) => back += 1,
-                Err(why) => left.push(Left {
-                    title: m.title,
-                    path: m.place,
-                    why,
-                }),
+                Err(why) => {
+                    left.push(Left {
+                        title: m.title.clone(),
+                        path: m.place.clone(),
+                        why,
+                    });
+                    // Still in the bin, so it can be tried again.
+                    if std::path::Path::new(&m.in_bin).exists() {
+                        self.keep_moved(|all| all.push(m));
+                    }
+                }
             }
         }
         self.scan(roots, How::QuickOnly);
@@ -874,4 +880,40 @@ pub fn now() -> i64 {
 
 fn bin_folder(root: &str) -> String {
     format!("{root}$Recycle.Bin")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn what_could_not_be_put_back_can_be_tried_again() {
+        let data = std::env::temp_dir().join(format!("disklens-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        // There, but refused, because this is no Recycle Bin.
+        let there = data.join("$Rthere");
+        std::fs::write(&there, "x").unwrap();
+        let item = |drive: &str, title: &str, in_bin: &Path| {
+            let place = data.join(title);
+            serde_json::json!({ "drive": drive, "title": title, "place": place, "in_bin": in_bin })
+        };
+        // No drive has these names, so nothing is scanned afterwards.
+        let all = [
+            item("one", "refused", &there),
+            item("one", "emptied", &data.join("$Rgone")),
+            item("two", "other drive", &there),
+        ];
+        save_json(&data, MOVED, &all).unwrap();
+
+        for refused in [2, 1] {
+            // Read again each time, as after a restart.
+            let store = Arc::new(Store::new(data.clone()));
+            let (back, left) = store.put_back(&["one".into()]).unwrap();
+            assert_eq!((back, left.len()), (0, refused));
+            assert_eq!((store.undoable("one"), store.undoable("two")), (1, 1));
+        }
+        assert!(there.exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }
