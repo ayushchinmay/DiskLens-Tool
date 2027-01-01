@@ -61,7 +61,8 @@ export function show(where, now) {
   drives = now;
   // A tick that can't be seen could clear something by mistake.
   if (moved) picked.clear();
-  draw(moved);
+  // Only the bar changes during a clean-up.
+  if (moved || !advance()) draw(moved);
   renew(30);
 }
 
@@ -181,13 +182,26 @@ function pick(list, on) {
   draw();
 }
 
+function progress(foot) {
+  const [bar, now, stop] = foot.children;
+  bar.firstChild.style.setProperty('width', `${(working.done / Math.max(1, working.total)) * 100}%`);
+  now.textContent = working.stop ? 'Stopping after this one' : working.now || 'Starting';
+  stop.disabled = working.stop;
+}
+// Moves the bar without drawing the page again, or a click on Stop that is held
+// meanwhile would be lost. Says whether there was a bar to move.
+function advance() {
+  const feet = working ? $('space').querySelectorAll('footer.working') : [];
+  feet.forEach(progress);
+  return feet.length > 0;
+}
+
 function action(on, more) {
   if (working) {
-    const w = working;
-    return el('footer', {},
-      el('div', { className: 'bar' }, el('i', { style: { width: `${(w.done / Math.max(1, w.total)) * 100}%` } })),
-      el('span', {}, w.stop ? 'Stopping after this one' : w.now || 'Starting'),
-      key(el('button', { className: 'pill', disabled: w.stop, onclick: () => call('stop_cleaning') }, 'Stop'), 'stop'));
+    const foot = el('footer', { className: 'working' }, el('div', { className: 'bar' }, el('i')), el('span'),
+      key(el('button', { className: 'pill', onclick: () => call('stop_cleaning') }, 'Stop'), 'stop'));
+    progress(foot);
+    return foot;
   }
   return el('footer', {}, more || null, key(el('button', { className: 'go', disabled: !on.length || loading, onclick: () => askClean(on) },
     on.length ? `Move ${size(total(on))} to the Recycle Bin` : 'Tick what you want to clear'), more ? 'go' : 'go projects'));
@@ -253,10 +267,11 @@ async function askClean(on) {
 
 async function watch() {
   working = { done: 0, total: 1, now: '' };
+  draw();
   while (working) {
     try { working = await call('cleaning'); } catch (e) { app.say(String(e)); break; }
     if (!working.running) break;
-    draw();
+    advance();
     await new Promise((r) => setTimeout(r, 250));
   }
   result = working;

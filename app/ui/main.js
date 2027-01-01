@@ -74,20 +74,38 @@ function say(text) {
 
 // ---- drives ----
 
+// Buttons stay where they are and only what they say changes, or a click that
+// is held while they are drawn again would be lost.
+const cards = new Map(); // by drive, '' is all drives
+function newCard(root) {
+  const ring = el('span'), name = el('b'), warn = icon('warn'), words = new Text();
+  const b = el('button', {}, ring, el('span', { className: 'text' }, name, el('small', {}, warn, words)));
+  b.parts = { ring, name, warn, words };
+  b.dataset.root = root;
+  // First click returns to where you were on that drive, the next goes to the top.
+  b.onclick = () => go(!root ? '' : rootOf(path) === root || mode !== 'map' ? root : lastPlace[root] || root);
+  cards.set(root, b);
+  return b;
+}
+
 function drawDrives() {
   const here = path ? rootOf(path) : '';
   const used = drives.reduce((n, d) => n + d.total - d.free, 0);
   const total = drives.reduce((n, d) => n + d.total, 0);
   const card = ({ root, letter, title, share, note, low, work, sweep }) => {
-    const ring = el('span', { className: `ring k${root ? driveColour(root) : 0}`, style: { '--p': Math.min(1, share), ...(sweep && { '--sweep': sweep }) } }, letter);
-    const b = el('button', { className: `drive${low ? ' low' : ''}${work ? ' busy' : ''}` }, ring,
-      el('span', { className: 'text' }, el('b', {}, title), el('small', {}, low ? icon('warn') : null, note)));
-    b.dataset.root = root;
+    const b = cards.get(root) || newCard(root);
+    const { ring, name, warn, words } = b.parts;
+    b.className = `drive${low ? ' low' : ''}${work ? ' busy' : ''}`;
+    ring.className = `ring k${root ? driveColour(root) : 0}`;
+    ring.textContent = letter;
+    ring.style.setProperty('--p', Math.min(1, share));
+    if (sweep) ring.style.setProperty('--sweep', sweep);
+    name.textContent = title;
+    warn.toggleAttribute('hidden', !low);
+    words.data = note;
     b.title = root ? `${letter}: ${title}, ${note}` : 'Every drive together';
     b.setAttribute('aria-label', b.title);
     b.setAttribute('aria-current', String(here === root));
-    // First click returns to where you were on that drive, the next goes to the top.
-    b.onclick = () => go(!root ? '' : here === root || mode !== 'map' ? root : lastPlace[root] || root);
     return b;
   };
   // The first ring shows every drive's share of everything stored.
@@ -98,8 +116,7 @@ function drawDrives() {
     const n = driveColour(d.root);
     return `${n ? `var(--c${n})` : 'var(--none)'} ${from}turn ${turn}turn`;
   });
-  const focus = document.activeElement?.dataset?.root;
-  $('drives').replaceChildren(
+  const row = [
     card({ root: '', letter: '', title: 'All drives', share: 1, note: `${size(total - used)} free`, sweep: `conic-gradient(${[...stops, 'var(--track) 0'].join(', ')})` }),
     ...drives.map((d) => {
       const low = d.work === 'idle' && d.free < d.total * 0.1;
@@ -108,8 +125,11 @@ function drawDrives() {
         : d.work === 'waiting' ? 'Waiting to scan'
           : d.work === 'loading' ? 'Loading last scan' : `${size(d.free)} free`;
       return card({ root: d.root, letter: d.root[0], title: d.label, share: scanning ? d.progress : (d.total - d.free) / (d.total || 1), note, low, work: busy(d) });
-    }));
-  if (focus !== undefined) $('drives').querySelector(`[data-root="${CSS.escape(focus)}"]`)?.focus();
+    }),
+  ];
+  for (const [root, b] of cards) if (!row.includes(b)) { b.remove(); cards.delete(root); }
+  // Only a new drive is put in. The others are never moved.
+  row.forEach((b, n) => { if ($('drives').children[n] !== b) $('drives').insertBefore(b, $('drives').children[n] || null); });
 }
 
 // ---- toolbar ----
